@@ -19,7 +19,7 @@ from pathlib import Path
 from .backtest import weights_for
 from .data import load_packages, read_names
 from .features import group_by_package
-from .models import fit_lightgbm, fit_poisson, save_model
+from .models import fit_hurdle, fit_lightgbm, fit_poisson, save_model
 
 
 def main() -> None:
@@ -31,11 +31,17 @@ def main() -> None:
     parser.add_argument("--advisory-weight", type=float, default=1.0,
                         help="weight of packages with an advisory in the target window "
                              "(the others count 1)")
-    parser.add_argument("--kind", choices=["lightgbm", "poisson"], default="lightgbm")
+    parser.add_argument("--kind", choices=["lightgbm", "hurdle", "poisson"], default="lightgbm",
+                        help="hurdle: classifier for any advisory x count models; "
+                             "--advisory-weight then applies to the classifier only")
     parser.add_argument("--exclude-records", type=Path,
                         help="records file to predict; its packages are left out of training")
     parser.add_argument("--no-github", action="store_true",
                         help="leave out the issue / PR features (model for records without them)")
+    parser.add_argument("--param", action="append", default=[], metavar="NAME=VALUE",
+                        help="LightGBM setting to override, e.g. --param n_estimators=600")
+    parser.add_argument("--exclude", action="append", default=[], metavar="PREFIX",
+                        help="leave out the features whose name starts with PREFIX")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
 
@@ -56,11 +62,21 @@ def main() -> None:
         packages += kept
         period += [1.0 if shift else 0.0] * len(kept)
         print(f"{snap_date}: {len(kept)} packages ({len(loaded) - len(kept)} left out)")
+    base_weights = weights_for(packages, args.future_weight)
     weights = [w * (args.advisory_weight if sum(p["targets"].values()) > 0 else 1.0)
-               for w, p in zip(weights_for(packages, args.future_weight), packages)]
+               for w, p in zip(base_weights, packages)]
     other = period if any(period) else None
-    if args.kind == "lightgbm":
-        model = fit_lightgbm(packages, weights, other, github=not args.no_github)
+    if args.kind == "hurdle":
+        if other is not None or args.param or args.no_github:
+            parser.error("--kind hurdle takes one snapshot and no --param / --no-github")
+        model = fit_hurdle(packages, weights, base_weights, exclude=tuple(args.exclude))
+    elif args.kind == "lightgbm":
+        params = {}
+        for item in args.param:
+            name, _, value = item.partition("=")
+            params[name] = float(value) if "." in value else int(value)
+        model = fit_lightgbm(packages, weights, other, github=not args.no_github,
+                             params=params, exclude=tuple(args.exclude))
     else:
         model = fit_poisson(packages, weights, other_period=other)
     model["trained_on"] = [d.isoformat() for d, _ in snapshots]

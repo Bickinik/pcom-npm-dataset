@@ -25,15 +25,15 @@ class FeatureTests(unittest.TestCase):
         self.assertEqual(features.split_purl("pkg:npm/%40babel/core@7.0.0"), ("@babel/core", "7.0.0"))
         self.assertEqual(features.split_purl("pkg:npm/minimist@1.2.8"), ("minimist", "1.2.8"))
 
-    def test_latest_is_highest_semver_not_newest(self):
+    def test_static_columns_come_from_the_newest_release(self):
         records = [
             record("pkg:npm/a@2.0.0", "2026-01-01T00:00:00.000Z", dependency_count=5),
             record("pkg:npm/a@1.9.9", "2026-06-01T00:00:00.000Z", dependency_count=9),
             record("pkg:npm/a@1.10.0", "2026-03-01T00:00:00.000Z", dependency_count=7),
         ]
         f = features.package_features(records, PRED)
-        self.assertEqual(f["dependency_count"], 5)
-        self.assertEqual(f["latest_major"], 2)
+        self.assertEqual(f["dependency_count"], 9)  # same record as without a purl
+        self.assertEqual(f["latest_major"], 2)  # highest version, where versions are known
         self.assertEqual(f["versions_in_window"], 3)
         self.assertEqual(f["days_since_last_release"], 30)
 
@@ -155,6 +155,40 @@ class ModelTests(unittest.TestCase):
         self.assertAlmostEqual(both["withgh"]["high"], 1.0)
         single = predict_packages(constant(-2.0), groups, PRED)
         self.assertAlmostEqual(single["withgh"]["high"], 0.1353352832, places=6)
+
+    def test_hurdle_fit_and_predict(self):
+        try:
+            import lightgbm  # noqa: F401
+        except ImportError:
+            self.skipTest("lightgbm not installed")
+        import json
+
+        from model.predict import predict_packages
+
+        packages = []
+        for i in range(400):
+            hot = i % 4 == 0  # every 4th package has advisories before and in the window
+            r = record(f"pkg:npm/p{i}@1.0.0", "2026-01-01T00:00:00.000Z",
+                       ghsa_high_count=3 if hot else 0, ghsa_high_count_M1=3 if hot else 0)
+            targets = {s: 0 for s in features.SEVERITIES}
+            if hot:
+                targets["high"] = 2
+                targets["low"] = 1 if i < 20 else 0  # only 5 packages: low uses the mean
+            packages.append({"features": features.package_features([r], PRED),
+                             "targets": targets})
+        model = models.fit_hurdle(packages, [1.0] * len(packages))
+        self.assertIsInstance(model["counts"]["low"], float)
+        self.assertIsInstance(model["counts"]["high"], str)
+        model = json.loads(json.dumps(model))  # survives saving
+        groups = {
+            "hot": [record("pkg:npm/hot@1.0.0", "2026-01-01T00:00:00.000Z",
+                           ghsa_high_count=3, ghsa_high_count_M1=3)],
+            "cold": [record("pkg:npm/cold@1.0.0", "2026-01-01T00:00:00.000Z")],
+        }
+        pred = predict_packages(model, groups, PRED)
+        self.assertGreater(pred["hot"]["high"], 1.0)
+        self.assertLess(pred["cold"]["high"], 0.2)
+        self.assertGreater(pred["hot"]["low"], pred["cold"]["low"])
 
     def test_metrics(self):
         mae, rmse, dev = metrics([(1.0, 1.0), (0.0, 2.0)])

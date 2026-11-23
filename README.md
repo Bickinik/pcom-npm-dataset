@@ -79,8 +79,8 @@ It needs the packages in `requirements-model.txt`; the collector stays standard 
 ```bash
 # fit and predict
 python -m model.train --snapshot data_full/training_data.sqlite 2026-07-01 \
-    --out model/round1_model.json
-python -m model.predict records.csv --model model/round1_model.json --out predictions.csv
+    --kind hurdle --advisory-weight 5 --out model/round2_hurdle_model.json
+python -m model.predict records.csv --model model/round2_hurdle_model.json --out predictions.csv
 
 # backtest: 5 folds split by package
 python -m model.backtest --test data_full/training_data.sqlite 2026-07-01
@@ -95,6 +95,13 @@ python -m npmdata.build_dataset --advisory-db ../advisory-database \
 `model.predict` reads a CSV in the record schema and writes a CSV with the schema's target
 columns (`target_ghsa_<severity>_count_90d`), one record per package in the input. The counts
 are floats; `unknown` is always 0 because it is not modelled.
+
+Round 2 model (`model/round2_hurdle_model.json`, used by the service): a hurdle model on the
+same features. A LightGBM classifier gives the chance of any new advisory in the 90 days, and
+one LightGBM Poisson model per severity, fitted only on packages that had an advisory in the
+window, gives the expected count if there is one. The prediction is chance x count. Packages
+with an advisory in the window count 5 times when fitting the classifier. The records carry no
+version numbers, so the static columns come from the most recently published record.
 
 Round 1 model (`model/round1_model.json`): LightGBM with a Poisson loss, one model per severity,
 on package-level features built from the schema columns only (`model/features.py`): release

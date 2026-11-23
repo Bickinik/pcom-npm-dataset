@@ -27,8 +27,8 @@ from pathlib import Path
 
 from .data import load_packages, read_names
 from .features import GITHUB_PREFIX, SEVERITIES
-from .models import (fit_lightgbm, fit_poisson, predict_lightgbm, predict_naive,
-                     predict_poisson, predict_zero)
+from .models import (fit_hurdle, fit_lightgbm, fit_poisson, predict_hurdle, predict_lightgbm,
+                     predict_naive, predict_poisson, predict_zero)
 
 
 def metrics(pairs: list[tuple[float, float]]) -> tuple[float, float, float]:
@@ -55,7 +55,7 @@ def weights_for(packages: list[dict], future_weight: float) -> list[float]:
 
 
 def fit_and_predict(train: list[dict], other_period, test: list[dict], future_weight: float,
-                    lightgbm: bool) -> dict[str, list[dict]]:
+                    lightgbm: bool, advisory_weight: float = 1.0) -> dict[str, list[dict]]:
     """Fit the learned models on train and return their predictions for test."""
     keep = [i for i, p in enumerate(train) if p["origin"] != "future" or future_weight > 0]
     train = [train[i] for i in keep]
@@ -69,6 +69,16 @@ def fit_and_predict(train: list[dict], other_period, test: list[dict], future_we
         if any(v is not None for p in train for k, v in p["features"].items()
                if k.startswith(GITHUB_PREFIX)):  # the data has issue / PR columns
             out["lightgbm gh"] = predict_lightgbm(fit_lightgbm(train, weights, period), rows)
+        if advisory_weight != 1.0:
+            hit_weights = [w * (advisory_weight if sum(p["targets"].values()) > 0 else 1.0)
+                           for w, p in zip(weights, train)]
+            out[f"lgbm x{advisory_weight:g}"] = predict_lightgbm(
+                fit_lightgbm(train, hit_weights, period), rows)
+        else:
+            hit_weights = weights
+        if period is None or not any(period):
+            out[f"hurdle x{advisory_weight:g}"] = predict_hurdle(
+                fit_hurdle(train, hit_weights, weights), rows)
     return out
 
 
@@ -79,6 +89,10 @@ def report(test: list[dict], predictions: dict[str, list[dict]]) -> None:
         "history only": lambda p: p["origin"] == "history",
         "no history as collected": lambda p: p["origin"] != "history",
         "advisory in the target window": lambda p: sum(p["targets"].values()) > 0,
+        "history, advisory in the window": lambda p: p["origin"] == "history"
+        and sum(p["targets"].values()) > 0,
+        "history, no advisory in the window": lambda p: p["origin"] == "history"
+        and sum(p["targets"].values()) == 0,
     }
     for label, keep in subsets.items():
         idx = [i for i, p in enumerate(test) if keep(p)]
@@ -106,6 +120,9 @@ def main() -> None:
     parser.add_argument("--blind-names", type=Path, default=Path("extra_packages_random.txt"))
     parser.add_argument("--future-weight", type=float, default=1.0)
     parser.add_argument("--no-lightgbm", action="store_true")
+    parser.add_argument("--advisory-weight", type=float, default=1.0,
+                        help="also fit LightGBM and the hurdle classifier with packages that "
+                             "have an advisory in the window weighted by this factor")
     args = parser.parse_args()
     if args.temporal and not args.extra:
         parser.error("--temporal needs --extra")
@@ -131,7 +148,8 @@ def main() -> None:
     }
     if args.temporal:
         print("mode: across time (fit on --extra only)")
-        predictions.update(fit_and_predict(extra, None, test, args.future_weight, lightgbm))
+        predictions.update(fit_and_predict(extra, None, test, args.future_weight, lightgbm,
+                                           args.advisory_weight))
     else:
         print(f"mode: across packages ({args.folds} folds)")
         order = list(range(len(test)))
@@ -147,7 +165,7 @@ def main() -> None:
                 runs["+apr"] = (base + more, [0.0] * len(base) + [1.0] * len(more))
             for suffix, (train, period) in runs.items():
                 fitted = fit_and_predict(train, period, [test[i] for i in held],
-                                         args.future_weight, lightgbm)
+                                         args.future_weight, lightgbm, args.advisory_weight)
                 for name, preds in fitted.items():
                     column = predictions.setdefault(name + suffix, [None] * len(test))
                     for i, pred in zip(held, preds):

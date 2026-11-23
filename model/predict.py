@@ -1,11 +1,11 @@
 """Predict the four 90-day advisory counts for every package in a records file.
 
-    python -m model.predict records.csv --model model/round1_model.json --out predictions.csv
+    python -m model.predict records.csv --model model/round2_hurdle_model.json --out predictions.csv
 
 Input: a CSV (or .sqlite with a training_data table) in the official record schema, one row
 per stable version. Target columns are ignored if present. The purl column may be missing:
-the records are then grouped by package_created_at, the newest release counts as the latest
-version, and the major version is a missing value.
+the records are then grouped by package_created_at and the major version is a missing value.
+The static columns (size, file and dependency counts) are taken from the newest release.
 Output: a CSV with the target columns of the record schema (target_ghsa_<severity>_count_90d),
 one record per package in the input, so one record for the usual one-package file. The counts
 for low, moderate, high and critical are floats; unknown is always 0 (not modelled).
@@ -26,7 +26,7 @@ from pathlib import Path
 from .data import read_records
 from .features import (GITHUB_PREFIX, PREDICTION_DATE, SEVERITIES, group_by_package,
                        package_features)
-from .models import load_model, predict_lightgbm, predict_poisson
+from .models import load_model, predict_hurdle, predict_lightgbm, predict_poisson
 
 GITHUB_MODEL = Path("model/round1_github_model.json")
 
@@ -39,6 +39,8 @@ def has_github(features: dict) -> bool:
 def _predict(model: dict, features: list[dict]) -> list[dict[str, float]]:
     if model["kind"] == "lightgbm":
         return predict_lightgbm(model, features)
+    if model["kind"] == "hurdle":
+        return predict_hurdle(model, features)
     return [predict_poisson(model, f) for f in features]
 
 
@@ -72,7 +74,7 @@ def read_input(path: Path) -> list[dict]:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("records", type=Path)
-    parser.add_argument("--model", type=Path, default=Path("model/round1_model.json"))
+    parser.add_argument("--model", type=Path, default=Path("model/round2_hurdle_model.json"))
     parser.add_argument("--github-model", type=Path, default=GITHUB_MODEL,
                         help="model for packages whose issue / PR columns are filled "
                              "(skipped if the file does not exist)")

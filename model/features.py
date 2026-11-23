@@ -78,13 +78,11 @@ def package_features(records: list[dict], prediction_date: date = PREDICTION_DAT
     pred = to_dt(prediction_date)
     published = [parse_ts(r["published_at"]) for r in records]
     parts = [purl_parts(r) for r in records]
-    if all(parts):  # highest semver, not newest timestamp
-        versions = [p[1] for p in parts]
-        latest = records[versions.index(max(versions))]
-        latest_major = max(versions)[0]
-    else:  # version numbers unknown: the newest release stands in for the latest version
-        latest = records[published.index(max(published))]
-        latest_major = None
+    # The newest release supplies the static columns. Records to predict can come without a
+    # purl, so without version numbers; using the release date everywhere keeps training and
+    # prediction on the same record (they differ for packages with backport releases).
+    latest = records[published.index(max(published))]
+    latest_major = max(p[1] for p in parts)[0] if all(parts) else None
 
     f: dict = {
         "versions_in_window": len(records),

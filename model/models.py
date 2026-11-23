@@ -6,6 +6,8 @@
              scikit-learn, stored as plain coefficients, predicted with the standard library.
 - lightgbm:  gradient-boosted trees with a Poisson loss, one model per severity, on all
              numeric features. The model used for predictions (see backtest.py).
+- hurdle:    a classifier for "any advisory in the window" x one Poisson count model per
+             severity, fitted on the packages with an advisory.
 """
 from __future__ import annotations
 
@@ -93,7 +95,10 @@ def predict_poisson(model: dict, features: dict) -> dict[str, float]:
 # --- LightGBM ---------------------------------------------------------------------------
 
 # downloads_12m is left out: snapshots with borrowed downloads only cover 9 of the 12 months.
-LIGHTGBM_EXCLUDE = {"downloads_12m"}
+# latest_major is left out: records to predict may come without a purl, so without versions.
+LIGHTGBM_EXCLUDE = {"downloads_12m", "latest_major"}
+LIGHTGBM_PARAMS = dict(n_estimators=300, learning_rate=0.03, num_leaves=8, min_child_samples=20,
+                       subsample=0.8, subsample_freq=1, colsample_bytree=0.8)
 
 
 def _matrix(model_features: list[str], feature_dicts: list[dict], period: list[float]):
@@ -104,23 +109,25 @@ def _matrix(model_features: list[str], feature_dicts: list[dict], period: list[f
 
 
 def fit_lightgbm(packages: list[dict], weights: list[float],
-                 other_period: list[float] | None = None, github: bool = True) -> dict:
+                 other_period: list[float] | None = None, github: bool = True,
+                 params: dict | None = None, exclude: tuple[str, ...] = ()) -> dict:
     """One Poisson model per severity. other_period: see fit_poisson (0 when predicting).
 
     github=False leaves out the issue / PR features (the model for records without them).
+    params overrides single LightGBM settings; exclude drops features by name prefix.
     """
     import lightgbm as lgb
 
     names = sorted(k for k in packages[0]["features"] if k not in LIGHTGBM_EXCLUDE
-                   and (github or not k.startswith(GITHUB_PREFIX)))
+                   and (github or not k.startswith(GITHUB_PREFIX))
+                   and not k.startswith(tuple(exclude) or ("\0",)))
     period = other_period if other_period is not None else [0.0] * len(packages)
     x = _matrix(names, [p["features"] for p in packages], period)
-    model = {"kind": "lightgbm", "features": names, "boosters": {}}
+    settings = {**LIGHTGBM_PARAMS, **(params or {})}
+    model = {"kind": "lightgbm", "features": names, "params": settings, "boosters": {}}
     for sev in SEVERITIES:
         reg = lgb.LGBMRegressor(
-            objective="poisson", n_estimators=300, learning_rate=0.03, num_leaves=8,
-            min_child_samples=20, subsample=0.8, subsample_freq=1, colsample_bytree=0.8,
-            random_state=42, verbose=-1,
+            objective="poisson", random_state=42, verbose=-1, **settings,
         ).fit(x, [p["targets"][sev] for p in packages], sample_weight=weights)
         model["boosters"][sev] = reg.booster_.model_to_string()
     return model
@@ -132,6 +139,60 @@ def predict_lightgbm(model: dict, feature_dicts: list[dict]) -> list[dict[str, f
     x = _matrix(model["features"], feature_dicts, [0.0] * len(feature_dicts))
     cols = {sev: lgb.Booster(model_str=model["boosters"][sev]).predict(x) for sev in SEVERITIES}
     return [{sev: float(cols[sev][i]) for sev in SEVERITIES} for i in range(len(feature_dicts))]
+
+
+# --- Hurdle model -----------------------------------------------------------------------
+# Two stages: a classifier gives the chance of any advisory in the window, and one Poisson
+# model per severity gives the expected count if there is one (fitted only on packages with
+# an advisory). Prediction = chance x expected count.
+
+HURDLE_CLASSIFIER_PARAMS = dict(n_estimators=300, learning_rate=0.03, num_leaves=15,
+                                min_child_samples=30, subsample=0.8, subsample_freq=1,
+                                colsample_bytree=0.8, reg_lambda=1.0)
+HURDLE_COUNT_PARAMS = dict(HURDLE_CLASSIFIER_PARAMS, n_estimators=200, min_child_samples=20)
+HURDLE_MIN_POSITIVE = 15  # fewer packages with this severity: use their mean count instead
+
+
+def fit_hurdle(packages: list[dict], weights: list[float],
+               count_weights: list[float] | None = None,
+               exclude: tuple[str, ...] = ()) -> dict:
+    """weights go to the classifier, count_weights (default: weights) to the count models."""
+    import lightgbm as lgb
+    import numpy as np
+
+    names = sorted(k for k in packages[0]["features"] if k not in LIGHTGBM_EXCLUDE
+                   and not k.startswith(tuple(exclude) or ("\0",)))
+    x = _matrix(names, [p["features"] for p in packages], [0.0] * len(packages))
+    hit = np.array([sum(p["targets"].values()) > 0 for p in packages])
+    clf = lgb.LGBMClassifier(random_state=42, verbose=-1, **HURDLE_CLASSIFIER_PARAMS)
+    clf.fit(x, hit.astype(int), sample_weight=weights)
+    model = {"kind": "hurdle", "features": names,
+             "params": {"classifier": HURDLE_CLASSIFIER_PARAMS, "count": HURDLE_COUNT_PARAMS},
+             "classifier": clf.booster_.model_to_string(), "counts": {}}
+    cw = np.array(count_weights if count_weights is not None else weights, dtype=float)[hit]
+    for sev in SEVERITIES:
+        y = np.array([p["targets"][sev] for p in packages], dtype=float)[hit]
+        if (y > 0).sum() < HURDLE_MIN_POSITIVE:
+            model["counts"][sev] = float(np.average(y, weights=cw))
+        else:
+            reg = lgb.LGBMRegressor(objective="poisson", random_state=42, verbose=-1,
+                                    **HURDLE_COUNT_PARAMS).fit(x[hit], y, sample_weight=cw)
+            model["counts"][sev] = reg.booster_.model_to_string()
+    return model
+
+
+def predict_hurdle(model: dict, feature_dicts: list[dict]) -> list[dict[str, float]]:
+    import lightgbm as lgb
+
+    x = _matrix(model["features"], feature_dicts, [0.0] * len(feature_dicts))
+    chance = lgb.Booster(model_str=model["classifier"]).predict(x)
+    cols = {}
+    for sev in SEVERITIES:
+        count = model["counts"][sev]
+        cols[sev] = ([count] * len(feature_dicts) if isinstance(count, float)
+                     else lgb.Booster(model_str=count).predict(x))
+    return [{sev: float(chance[i] * cols[sev][i]) for sev in SEVERITIES}
+            for i in range(len(feature_dicts))]
 
 
 def save_model(model: dict, path: Path) -> None:
