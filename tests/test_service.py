@@ -1,6 +1,8 @@
 import csv
 import io
+import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 try:
@@ -46,6 +48,14 @@ class FakeResponse:
 
 @unittest.skipIf(service is None, "fastapi or lightgbm is not installed")
 class ServiceTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.rounds = Path(tmp.name) / "rounds"
+        patch = mock.patch.object(service, "ROUNDS_DIR", self.rounds)
+        patch.start()
+        self.addCleanup(patch.stop)
+
     def run_round(self, get):
         """One round with a fake network -> the uploaded CSV as a list of rows."""
         with mock.patch.object(service.requests, "get", side_effect=get), \
@@ -74,6 +84,13 @@ class ServiceTests(unittest.TestCase):
         values = self.check_shape(self.run_round(lambda url, timeout: FakeResponse(data)))
         self.assertGreater(sum(values[:4]), 0)
         self.assertEqual(values[4], 0)  # unknown
+        self.assertEqual([p.read_bytes() for p in self.rounds.iterdir()], [data])
+
+    def test_round_works_if_records_cannot_be_saved(self):
+        self.rounds.write_text("a file, not a directory")
+        data = records_csv().encode("utf-8")
+        values = self.check_shape(self.run_round(lambda url, timeout: FakeResponse(data)))
+        self.assertGreater(sum(values[:4]), 0)
 
     def test_round_without_purl_column(self):
         data = records_csv(purl=False).encode("utf-8")

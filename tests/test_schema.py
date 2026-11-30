@@ -5,18 +5,21 @@ from pathlib import Path
 
 from npmdata import schema
 
-XLSX = Path(__file__).resolve().parent.parent / "schema" / "PCOM-01_Record_Schema_Public.xlsx"
+XLSX = Path(__file__).resolve().parent.parent / "schema" / "PCOM-01 Revised Schema [Public].xlsx"
+SHEETS = ["Input_Data_Schema", "Target_Data_Schema"]  # Prediction_Schema repeats the targets
 
 
 def sheet_field_names():
     import openpyxl
 
-    ws = openpyxl.load_workbook(XLSX)["Schema"]
+    workbook = openpyxl.load_workbook(XLSX)
     names = []
-    for row in range(1, ws.max_row + 1):
-        value = ws.cell(row=row, column=3).value
-        if value and value != "…" and value != "Field name":
-            names.append(value)
+    for sheet in SHEETS:
+        ws = workbook[sheet]
+        for row in range(1, ws.max_row + 1):
+            value = ws.cell(row=row, column=3).value
+            if value and value != "…" and value != "Field name":
+                names.append(value)
     return names
 
 
@@ -31,6 +34,8 @@ class SchemaTests(unittest.TestCase):
             sheet = sheet_field_names()
         except ImportError:
             self.skipTest("openpyxl not installed")
+        except FileNotFoundError:
+            self.skipTest("schema Excel file not present (course material, not in git)")
         generated = schema.column_names()
         self.assertEqual(len(sheet), 54)  # sheet lists M0 and M11 of each series only
         # every sheet field exists, and appears in the same relative order

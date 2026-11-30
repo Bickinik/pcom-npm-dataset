@@ -1,6 +1,6 @@
 """Record schema (PCOM-01) and the SQLite DDL generated from it.
 
-Column names and order follow schema/PCOM-01_Record_Schema_Public.xlsx, with the
+Column names and order follow schema/PCOM-01 Revised Schema [Public].xlsx, with the
 "..." rows expanded to M0..M11. tests/test_schema.py checks this against the Excel file.
 
 Run `python -m npmdata.schema` to print the DDL (default prediction date 2026-07-01).

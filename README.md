@@ -2,7 +2,7 @@
 
 Builds the training dataset for predicting the number of new GitHub-reviewed security advisories
 (GHSA) per severity in the 90 days after 1 July 2026, for npm packages.
-The record schema is `schema/PCOM-01_Record_Schema_Public.xlsx` (course material, not in this
+The record schema is `schema/PCOM-01 Revised Schema [Public].xlsx` (course material, not in this
 repo; 224 columns once M0..M11 are expanded). `schema/training_data.sql` is the `CREATE TABLE`
 generated from it.
 
@@ -78,9 +78,10 @@ It needs the packages in `requirements-model.txt`; the collector stays standard 
 
 ```bash
 # fit and predict
-python -m model.train --snapshot data_full/training_data.sqlite 2026-07-01 \
-    --kind hurdle --advisory-weight 5 --out model/round2_hurdle_model.json
-python -m model.predict records.csv --model model/round2_hurdle_model.json --out predictions.csv
+python -m model.train --snapshot cache/clean_2026-04-01/training_data.sqlite 2026-04-01 \
+    --downloads-from data_full/training_data.sqlite 2026-07-01 --future-weight 0 \
+    --kind blend --rule-weight 0.8 --out model/round3_model.json
+python -m model.predict records.csv --model model/round3_model.json --out predictions.csv
 
 # backtest: 5 folds split by package
 python -m model.backtest --test data_full/training_data.sqlite 2026-07-01
@@ -96,12 +97,23 @@ python -m npmdata.build_dataset --advisory-db ../advisory-database \
 columns (`target_ghsa_<severity>_count_90d`), one record per package in the input. The counts
 are floats; `unknown` is always 0 because it is not modelled.
 
-Round 2 model (`model/round2_hurdle_model.json`, used by the service): a hurdle model on the
-same features. A LightGBM classifier gives the chance of any new advisory in the 90 days, and
+Round 3 model (`model/round3_model.json`, used by the service): 0.8 x a rate rule + 0.2 x a
+hurdle model. The rule continues the package's own advisory rate (the mean of its last 6 and 12
+months, scaled to 90 days) and splits it by the package's severity mix, shrunk towards the mix
+of all packages. The hurdle model works like the one of round 2, with all packages weighted
+equally. It is trained on a snapshot with prediction date 2026-04-01, so its targets end on
+2026-06-30. The snapshot is built like the one above with `--prediction-date 2026-04-01
+--skip-downloads --github`, but from the advisory database as of 2026-06-30 (commit `396e25a`)
+and with `--out cache/clean_2026-04-01`; download columns come from `data_full`, shifted by
+three months. Packages selected because of a later advisory are left out. The static columns
+come from the highest version, or from the newest release if the records have no purl.
+
+Round 2 model (`model/round2_hurdle_model.json`): a hurdle model on the same features. A
+LightGBM classifier gives the chance of any new advisory in the 90 days, and
 one LightGBM Poisson model per severity, fitted only on packages that had an advisory in the
 window, gives the expected count if there is one. The prediction is chance x count. Packages
-with an advisory in the window count 5 times when fitting the classifier. The records carry no
-version numbers, so the static columns come from the most recently published record.
+with an advisory in the window count 5 times when fitting the classifier. It was fitted with the
+static columns of the most recently published record; tag `pcom-entry-2` has that code.
 
 Round 1 model (`model/round1_model.json`): LightGBM with a Poisson loss, one model per severity,
 on package-level features built from the schema columns only (`model/features.py`): release
@@ -115,7 +127,8 @@ From round 2 on, the competition software calls a service on a VM
 (protocol: [pcom-course-setup](https://github.com/riehlegroup/pcom-course-setup)).
 `model/service.py` wraps the predictor: `POST /predict` gets a download URL for the test records
 and an upload URL for the prediction, `GET /health` answers `{"health":"up"}`. If a round fails
-for any reason, the service uploads all zeros instead of nothing.
+for any reason, the service uploads all zeros instead of nothing. After the upload it keeps the
+test records of the round in `rounds/` (not in git).
 
 ```bash
 # on the VM, with Docker
@@ -144,7 +157,7 @@ npmdata/build_dataset.py orchestration, SQLite + CSV output
 npmdata/sample_names.py  random package names for the full run
 model/features.py        records of one package -> feature vector
 model/data.py            load snapshots, mark outcome-selected packages
-model/models.py          baselines, Poisson regression, LightGBM
+model/models.py          baselines, Poisson regression, LightGBM, rate rule and blend
 model/backtest.py        5-fold backtest split by package
 model/train.py           fit the model -> JSON file
 model/service.py         web service for the automated rounds (/health, /predict)

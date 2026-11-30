@@ -19,7 +19,7 @@ from pathlib import Path
 from .backtest import weights_for
 from .data import load_packages, read_names
 from .features import group_by_package
-from .models import fit_hurdle, fit_lightgbm, fit_poisson, save_model
+from .models import fit_blend, fit_hurdle, fit_lightgbm, fit_poisson, save_model
 
 
 def main() -> None:
@@ -31,9 +31,16 @@ def main() -> None:
     parser.add_argument("--advisory-weight", type=float, default=1.0,
                         help="weight of packages with an advisory in the target window "
                              "(the others count 1)")
-    parser.add_argument("--kind", choices=["lightgbm", "hurdle", "poisson"], default="lightgbm",
+    parser.add_argument("--kind", choices=["lightgbm", "hurdle", "blend", "poisson"],
+                        default="lightgbm",
                         help="hurdle: classifier for any advisory x count models; "
-                             "--advisory-weight then applies to the classifier only")
+                             "--advisory-weight then applies to the classifier only. "
+                             "blend: --rule-weight x rate rule + the rest x hurdle model")
+    parser.add_argument("--rule-weight", type=float, default=0.8,
+                        help="share of the rate rule in --kind blend")
+    parser.add_argument("--downloads-from", nargs=2, metavar=("SQLITE", "DATE"),
+                        help="later snapshot to borrow the download columns from, for "
+                             "snapshots built with --skip-downloads (see data.borrow_downloads)")
     parser.add_argument("--exclude-records", type=Path,
                         help="records file to predict; its packages are left out of training")
     parser.add_argument("--no-github", action="store_true",
@@ -56,6 +63,10 @@ def main() -> None:
     for snap_date, path in snapshots:
         shift = (last_date.year - snap_date.year) * 12 + last_date.month - snap_date.month
         donor = (last_path, shift) if shift else None
+        if args.downloads_from:
+            d = date.fromisoformat(args.downloads_from[1])
+            donor = (Path(args.downloads_from[0]),
+                     (d.year - snap_date.year) * 12 + d.month - snap_date.month)
         loaded = load_packages(path, snap_date, blind, downloads_from=donor)
         kept = [p for p in loaded if p["name"] not in excluded
                 and (p["origin"] != "future" or args.future_weight > 0)]
@@ -66,10 +77,14 @@ def main() -> None:
     weights = [w * (args.advisory_weight if sum(p["targets"].values()) > 0 else 1.0)
                for w, p in zip(base_weights, packages)]
     other = period if any(period) else None
-    if args.kind == "hurdle":
+    if args.kind in ("hurdle", "blend"):
         if other is not None or args.param or args.no_github:
-            parser.error("--kind hurdle takes one snapshot and no --param / --no-github")
-        model = fit_hurdle(packages, weights, base_weights, exclude=tuple(args.exclude))
+            parser.error(f"--kind {args.kind} takes one snapshot and no --param / --no-github")
+        if args.kind == "hurdle":
+            model = fit_hurdle(packages, weights, base_weights, exclude=tuple(args.exclude))
+        else:
+            model = fit_blend(packages, weights, args.rule_weight, base_weights,
+                              exclude=tuple(args.exclude))
     elif args.kind == "lightgbm":
         params = {}
         for item in args.param:

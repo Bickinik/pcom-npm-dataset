@@ -25,15 +25,19 @@ class FeatureTests(unittest.TestCase):
         self.assertEqual(features.split_purl("pkg:npm/%40babel/core@7.0.0"), ("@babel/core", "7.0.0"))
         self.assertEqual(features.split_purl("pkg:npm/minimist@1.2.8"), ("minimist", "1.2.8"))
 
-    def test_static_columns_come_from_the_newest_release(self):
+    def test_static_columns_come_from_the_latest_version(self):
         records = [
             record("pkg:npm/a@2.0.0", "2026-01-01T00:00:00.000Z", dependency_count=5),
             record("pkg:npm/a@1.9.9", "2026-06-01T00:00:00.000Z", dependency_count=9),
             record("pkg:npm/a@1.10.0", "2026-03-01T00:00:00.000Z", dependency_count=7),
         ]
         f = features.package_features(records, PRED)
-        self.assertEqual(f["dependency_count"], 9)  # same record as without a purl
-        self.assertEqual(f["latest_major"], 2)  # highest version, where versions are known
+        self.assertEqual(f["dependency_count"], 5)  # highest semantic version, not the newest
+        self.assertEqual(f["latest_major"], 2)
+        no_purl = [dict(r, purl="") for r in records]
+        f = features.package_features(no_purl, PRED)
+        self.assertEqual(f["dependency_count"], 9)  # without versions: the newest release
+        self.assertIsNone(f["latest_major"])
         self.assertEqual(f["versions_in_window"], 3)
         self.assertEqual(f["days_since_last_release"], 30)
 
@@ -189,6 +193,27 @@ class ModelTests(unittest.TestCase):
         self.assertGreater(pred["hot"]["high"], 1.0)
         self.assertLess(pred["cold"]["high"], 0.2)
         self.assertGreater(pred["hot"]["low"], pred["cold"]["low"])
+
+    def test_rate_rule_and_blend(self):
+        r = record("pkg:npm/a@1.0.0", "2026-01-01T00:00:00.000Z", ghsa_high_count=6,
+                   ghsa_high_count_M1=2, ghsa_high_count_M8=4)
+        f = features.package_features([r], PRED)
+        rule = models.predict_rate_rule(f)
+        self.assertAlmostEqual(rule["high"], (2 * 90 / 182 + 6 * 90 / 365) / 2)
+        self.assertEqual(rule["low"], 0)
+        zero = {"kind": "hurdle", "features": [], "classifier": None,
+                "counts": {s: 0.0 for s in features.SEVERITIES}}
+        import unittest.mock as mock
+        with mock.patch.object(models, "predict_hurdle",
+                               return_value=[{s: 1.0 for s in features.SEVERITIES}]):
+            pred = models.predict_blend({"kind": "blend", "rule_weight": 0.8, "hurdle": zero}, [f])
+        self.assertAlmostEqual(pred[0]["high"], 0.8 * rule["high"] + 0.2)
+        self.assertAlmostEqual(pred[0]["low"], 0.2)
+        prior = {"low": 0.1, "moderate": 0.4, "high": 0.4, "critical": 0.1}
+        pooled = models.predict_rate_rule(f, prior, shrink=2.0)
+        self.assertAlmostEqual(sum(pooled.values()), rule["high"])  # same total rate
+        self.assertAlmostEqual(pooled["high"], rule["high"] * (6 + 0.8) / 8)
+        self.assertAlmostEqual(pooled["moderate"], rule["high"] * 0.8 / 8)
 
     def test_metrics(self):
         mae, rmse, dev = metrics([(1.0, 1.0), (0.0, 2.0)])

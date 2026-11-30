@@ -94,9 +94,9 @@ def predict_poisson(model: dict, features: dict) -> dict[str, float]:
 
 # --- LightGBM ---------------------------------------------------------------------------
 
-# downloads_12m is left out: snapshots with borrowed downloads only cover 9 of the 12 months.
-# latest_major is left out: records to predict may come without a purl, so without versions.
-LIGHTGBM_EXCLUDE = {"downloads_12m", "latest_major"}
+# downloads_12m is left out: snapshots with borrowed downloads only cover part of the 12 months.
+# latest_major is a missing value for records without a purl.
+LIGHTGBM_EXCLUDE = {"downloads_12m"}
 LIGHTGBM_PARAMS = dict(n_estimators=300, learning_rate=0.03, num_leaves=8, min_child_samples=20,
                        subsample=0.8, subsample_freq=1, colsample_bytree=0.8)
 
@@ -193,6 +193,51 @@ def predict_hurdle(model: dict, feature_dicts: list[dict]) -> list[dict[str, flo
                      else lgb.Booster(model_str=count).predict(x))
     return [{sev: float(chance[i] * cols[sev][i]) for sev in SEVERITIES}
             for i in range(len(feature_dicts))]
+
+
+# --- Rate rule + hurdle blend -----------------------------------------------------------
+# The rule continues the package's own recent rate: the mean of its 6-month and 12-month
+# advisory rates, scaled to 90 days. The rate is computed over all severities and split by the
+# package's severity mix, shrunk towards the mix of all packages. The hurdle model uses the
+# other features too, such as release activity and downloads.
+
+RULE_SHRINK = 2.0  # pseudo-advisories of the overall severity mix added to each package's mix
+
+
+def predict_rate_rule(features: dict, prior: dict[str, float] | None = None,
+                      shrink: float = RULE_SHRINK) -> dict[str, float]:
+    rate = {sev: (features[f"ghsa_{sev}_6m"] * 90 / 182 + features[f"ghsa_{sev}_12m"] * 90 / 365) / 2
+            for sev in SEVERITIES}
+    if prior is None:
+        return rate
+    total = sum(rate.values())
+    hist = {sev: features[f"ghsa_{sev}_total"] for sev in SEVERITIES}
+    n = sum(hist.values())
+    return {sev: total * (hist[sev] + shrink * prior[sev]) / (n + shrink) for sev in SEVERITIES}
+
+
+def severity_prior(packages: list[dict]) -> dict[str, float]:
+    """Share of each severity among all advisories in the packages' history."""
+    tot = {sev: sum(p["features"][f"ghsa_{sev}_total"] for p in packages) for sev in SEVERITIES}
+    n = sum(tot.values()) or 1.0
+    return {sev: tot[sev] / n for sev in SEVERITIES}
+
+
+def fit_blend(packages: list[dict], weights: list[float], rule_weight: float = 0.8,
+              count_weights: list[float] | None = None, exclude: tuple[str, ...] = ()) -> dict:
+    hurdle = fit_hurdle(packages, weights, count_weights, exclude=exclude)
+    return {"kind": "blend", "rule": "mean of 6m and 12m rates, pooled over severities",
+            "rule_weight": rule_weight, "prior": severity_prior(packages),
+            "shrink": RULE_SHRINK, "hurdle": hurdle}
+
+
+def predict_blend(model: dict, feature_dicts: list[dict]) -> list[dict[str, float]]:
+    w = model["rule_weight"]
+    learned = predict_hurdle(model["hurdle"], feature_dicts)
+    rules = (predict_rate_rule(f, model.get("prior"), model.get("shrink", RULE_SHRINK))
+             for f in feature_dicts)
+    return [{sev: w * rule[sev] + (1 - w) * h[sev] for sev in SEVERITIES}
+            for rule, h in zip(rules, learned)]
 
 
 def save_model(model: dict, path: Path) -> None:
