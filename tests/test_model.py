@@ -226,6 +226,11 @@ class ModelTests(unittest.TestCase):
         model = models.fit_hurdle(packages, [1.0] * len(packages))
         self.assertIsInstance(model["counts"]["low"], float)
         self.assertIsInstance(model["counts"]["high"], str)
+        simple = models.fit_hurdle(packages, [1.0] * len(packages),
+                                   classifier_params={"num_leaves": 4})
+        self.assertEqual(simple["params"]["classifier"]["num_leaves"], 4)
+        self.assertEqual(model["params"]["classifier"]["num_leaves"],
+                         models.HURDLE_CLASSIFIER_PARAMS["num_leaves"])
         model = json.loads(json.dumps(model))  # survives saving
         groups = {
             "hot": [record("pkg:npm/hot@1.0.0", "2026-01-01T00:00:00.000Z",

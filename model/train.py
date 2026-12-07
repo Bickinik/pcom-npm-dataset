@@ -57,6 +57,9 @@ def main() -> None:
                         help="leave out the issue / PR features (model for records without them)")
     parser.add_argument("--param", action="append", default=[], metavar="NAME=VALUE",
                         help="LightGBM setting to override, e.g. --param n_estimators=600")
+    parser.add_argument("--classifier-param", action="append", default=[], metavar="NAME=VALUE",
+                        help="--kind hurdle / blend: setting of the hurdle's classifier, e.g. "
+                             "--classifier-param num_leaves=4")
     parser.add_argument("--exclude", action="append", default=[], metavar="PREFIX",
                         help="leave out the features whose name starts with PREFIX")
     parser.add_argument("--out", type=Path, required=True)
@@ -87,14 +90,20 @@ def main() -> None:
     weights = [w * (args.advisory_weight if sum(p["targets"].values()) > 0 else 1.0)
                for w, p in zip(base_weights, packages)]
     other = period if any(period) else None
+    classifier_params = {}
+    for item in args.classifier_param:
+        name, _, value = item.partition("=")
+        classifier_params[name] = float(value) if "." in value else int(value)
     if args.kind in ("hurdle", "blend"):
         if other is not None or args.param or args.no_github:
             parser.error(f"--kind {args.kind} takes one snapshot and no --param / --no-github")
         if args.kind == "hurdle":
-            model = fit_hurdle(packages, weights, base_weights, exclude=tuple(args.exclude))
+            model = fit_hurdle(packages, weights, base_weights, exclude=tuple(args.exclude),
+                               classifier_params=classifier_params)
         else:
             model = fit_blend(packages, weights, args.rule_weight, base_weights,
-                              exclude=tuple(args.exclude), decay_tau=args.decay_tau)
+                              exclude=tuple(args.exclude), decay_tau=args.decay_tau,
+                              classifier_params=classifier_params)
     elif args.kind == "lightgbm":
         params = {}
         for item in args.param:

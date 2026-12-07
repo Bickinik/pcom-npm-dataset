@@ -158,8 +158,10 @@ HURDLE_MIN_POSITIVE = 15  # fewer packages with this severity: use their mean co
 
 def fit_hurdle(packages: list[dict], weights: list[float],
                count_weights: list[float] | None = None,
-               exclude: tuple[str, ...] = ()) -> dict:
-    """weights go to the classifier, count_weights (default: weights) to the count models."""
+               exclude: tuple[str, ...] = (),
+               classifier_params: dict | None = None) -> dict:
+    """weights go to the classifier, count_weights (default: weights) to the count models.
+    classifier_params override settings of the classifier (HURDLE_CLASSIFIER_PARAMS)."""
     import lightgbm as lgb
     import numpy as np
 
@@ -167,10 +169,11 @@ def fit_hurdle(packages: list[dict], weights: list[float],
                    and not k.startswith(tuple(exclude) or ("\0",)))
     x = _matrix(names, [p["features"] for p in packages], [0.0] * len(packages))
     hit = np.array([sum(p["targets"].values()) > 0 for p in packages])
-    clf = lgb.LGBMClassifier(random_state=42, verbose=-1, **HURDLE_CLASSIFIER_PARAMS)
+    clf_params = {**HURDLE_CLASSIFIER_PARAMS, **(classifier_params or {})}
+    clf = lgb.LGBMClassifier(random_state=42, verbose=-1, **clf_params)
     clf.fit(x, hit.astype(int), sample_weight=weights)
     model = {"kind": "hurdle", "features": names,
-             "params": {"classifier": HURDLE_CLASSIFIER_PARAMS, "count": HURDLE_COUNT_PARAMS},
+             "params": {"classifier": clf_params, "count": HURDLE_COUNT_PARAMS},
              "classifier": clf.booster_.model_to_string(), "counts": {}}
     cw = np.array(count_weights if count_weights is not None else weights, dtype=float)[hit]
     for sev in SEVERITIES:
@@ -240,8 +243,9 @@ def severity_prior(packages: list[dict]) -> dict[str, float]:
 
 def fit_blend(packages: list[dict], weights: list[float], rule_weight: float = 0.8,
               count_weights: list[float] | None = None, exclude: tuple[str, ...] = (),
-              decay_tau: float | None = None) -> dict:
-    hurdle = fit_hurdle(packages, weights, count_weights, exclude=exclude)
+              decay_tau: float | None = None, classifier_params: dict | None = None) -> dict:
+    hurdle = fit_hurdle(packages, weights, count_weights, exclude=exclude,
+                        classifier_params=classifier_params)
     model = {"kind": "blend", "rule": "mean of 6m and 12m rates, pooled over severities",
              "rule_weight": rule_weight, "prior": severity_prior(packages),
              "shrink": RULE_SHRINK, "hurdle": hurdle}
