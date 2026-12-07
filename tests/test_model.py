@@ -24,6 +24,38 @@ class FeatureTests(unittest.TestCase):
     def test_split_purl(self):
         self.assertEqual(features.split_purl("pkg:npm/%40babel/core@7.0.0"), ("@babel/core", "7.0.0"))
         self.assertEqual(features.split_purl("pkg:npm/minimist@1.2.8"), ("minimist", "1.2.8"))
+        self.assertEqual(features.split_purl("PKG:NPM/minimist@1.2.8?repository_url=x#lib"),
+                         ("minimist", "1.2.8"))
+
+    def test_version_key(self):
+        key = features.version_key
+        self.assertEqual(key("1.2.3"), (1, 2, 3, 1))
+        self.assertEqual(key("v1.2.3"), (1, 2, 3, 1))
+        self.assertEqual(key("1.2.3+build.5"), (1, 2, 3, 1))
+        self.assertLess(key("1.2.3-beta.1"), key("1.2.3"))
+        self.assertLess(key("1.2.3"), key("1.10.0"))
+        with self.assertRaises(ValueError):
+            key("latest")
+
+    def test_odd_versions_stay_one_package(self):
+        records = [record("pkg:npm/a@2.0.0-rc.1", "2026-05-01T00:00:00.000Z", dependency_count=7),
+                   record("pkg:npm/a@1.9.0", "2026-01-01T00:00:00.000Z", dependency_count=3),
+                   record("pkg:npm/a@v1.9.1", "2026-02-01T00:00:00.000Z", dependency_count=4)]
+        self.assertEqual(list(features.group_by_package(records)), ["a"])
+        f = features.package_features(records, PRED)
+        self.assertEqual((f["dependency_count"], f["latest_major"]), (7, 2))
+        records.append(record("pkg:npm/a@not-a-version", "2026-06-01T00:00:00.000Z",
+                              dependency_count=9))
+        self.assertEqual(list(features.group_by_package(records)), ["a"])
+        f = features.package_features(records, PRED)  # unreadable version: newest release
+        self.assertEqual((f["dependency_count"], f["latest_major"]), (9, None))
+
+    def test_non_finite_cells_count_as_missing(self):
+        clean = record("pkg:npm/a@1.0.0", "2026-01-01T00:00:00.000Z", ghsa_high_count=3,
+                       ghsa_high_count_M1=1, ghsa_high_count_M2="", dependency_count="")
+        odd = dict(clean, ghsa_high_count_M2="nan", dependency_count="inf")
+        self.assertEqual(features.package_features([odd], PRED),
+                         features.package_features([clean], PRED))
 
     def test_static_columns_come_from_the_latest_version(self):
         records = [
@@ -160,6 +192,17 @@ class ModelTests(unittest.TestCase):
         single = predict_packages(constant(-2.0), groups, PRED)
         self.assertAlmostEqual(single["withgh"]["high"], 0.1353352832, places=6)
 
+    def test_history_rule_needs_only_the_ghsa_columns(self):
+        from model.predict import history_rule
+        r = record("pkg:npm/a@1.0.0", "not a timestamp", ghsa_high_count=2, ghsa_high_count_M0=2)
+        model = {"prior": {"low": 0.1, "moderate": 0.4, "high": 0.4, "critical": 0.1},
+                 "shrink": 2.0, "decay_tau": 180}
+        with self.assertRaises(ValueError):
+            features.package_features([r], PRED)
+        counts = history_rule(model, [r])
+        self.assertAlmostEqual(sum(counts.values()), models.decay_rate([2] + [0] * 11, 180))
+        self.assertGreater(counts["high"], counts["moderate"])
+
     def test_hurdle_fit_and_predict(self):
         try:
             import lightgbm  # noqa: F401
@@ -246,6 +289,9 @@ class ModelTests(unittest.TestCase):
             self.assertGreaterEqual(picked[sev], 0.0)
         self.assertEqual(models.prob_no_advisory(dict.fromkeys(features.SEVERITIES, 0.0), 3),
                          dict.fromkeys(features.SEVERITIES + ["unknown"], 1.0))
+        for bad in (float("nan"), float("inf"), -0.1):  # refused, never clamped to "certain"
+            with self.assertRaises(ValueError):
+                models.prob_no_advisory(dict(counts, high=bad), 3)
 
     def test_output_values(self):
         counts = {"low": 0.0, "moderate": 0.5, "high": 1.0, "critical": 0.1}

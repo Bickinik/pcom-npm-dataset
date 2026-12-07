@@ -5,6 +5,8 @@ handed to the predictor. Target columns are never read here.
 """
 from __future__ import annotations
 
+import math
+import re
 from collections import defaultdict
 from datetime import date
 from urllib.parse import unquote
@@ -26,21 +28,43 @@ STATIC_COLUMNS = [
 ]
 
 
+PURL_PREFIX = "pkg:npm/"
+VERSION = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$")
+
+
 def split_purl(purl: str) -> tuple[str, str]:
-    """'pkg:npm/%40babel/core@7.0.0' -> ('@babel/core', '7.0.0')."""
-    if not purl.startswith("pkg:npm/"):
+    """'pkg:npm/%40babel/core@7.0.0' -> ('@babel/core', '7.0.0'). The scheme and type are
+    case-insensitive; qualifiers (?...) and a subpath (#...) are dropped."""
+    if not purl[:len(PURL_PREFIX)].lower() == PURL_PREFIX:
         raise ValueError(f"not an npm purl: {purl!r}")
-    path, _, version = purl[len("pkg:npm/"):].rpartition("@")
+    rest = purl[len(PURL_PREFIX):].split("#", 1)[0].split("?", 1)[0]
+    path, _, version = rest.rpartition("@")
     return unquote(path), unquote(version)
 
 
-def purl_parts(record: dict) -> tuple[str, tuple[int, int, int]] | None:
-    """(package name, semver key) of a record; None when it has no usable purl."""
+def version_key(version: str) -> tuple[int, int, int, int]:
+    """Sort key of a semantic version: '1.2.3' -> (1, 2, 3, 1). A pre-release ('1.2.3-beta.1')
+    sorts below its release (last item 0); a 'v' prefix and build metadata are ignored."""
+    m = VERSION.match(version.strip())
+    if not m:
+        major, minor, patch = semver_key(version)  # raises ValueError if unusable
+        return major, minor, patch, 1
+    return int(m.group(1)), int(m.group(2)), int(m.group(3)), 0 if m.group(4) else 1
+
+
+def purl_parts(record: dict) -> tuple[str, tuple[int, int, int, int] | None] | None:
+    """(package name, version key) of a record; None when it has no usable purl. The version
+    key is None when the version cannot be read (the name still counts)."""
     try:
         name, version = split_purl((record.get("purl") or "").strip())
-        return (name, semver_key(version)) if name else None
     except ValueError:
         return None
+    if not name:
+        return None
+    try:
+        return name, version_key(version)
+    except ValueError:
+        return name, None
 
 
 def group_by_package(records) -> dict[str, list[dict]]:
@@ -55,10 +79,12 @@ def group_by_package(records) -> dict[str, list[dict]]:
 
 
 def _num(value):
-    """Schema values arrive as int, None, or (from CSV) strings like '' and '12'."""
+    """Schema values arrive as int, None, or (from CSV) strings like '' and '12'. Non-finite
+    values ('nan', 'inf') count as missing."""
     if value is None or value == "":
         return None
-    return float(value)
+    number = float(value)
+    return number if math.isfinite(number) else None
 
 
 def _series(record: dict, metric: str) -> list:
@@ -80,7 +106,7 @@ def package_features(records: list[dict], prediction_date: date = PREDICTION_DAT
     parts = [purl_parts(r) for r in records]
     # The latest version (highest semantic version) supplies the static columns. Records
     # without a usable purl have no version numbers; then the newest release is used.
-    if all(parts):
+    if all(p and p[1] is not None for p in parts):
         latest = records[max(range(len(records)), key=lambda i: parts[i][1])]
         latest_major = max(p[1] for p in parts)[0]
     else:
@@ -102,12 +128,22 @@ def package_features(records: list[dict], prediction_date: date = PREDICTION_DAT
         f[f"releases_{n}m"] = _sum(releases, n)
         f[f"downloads_{n}m"] = _sum(downloads, n)
 
-    # GHSA history: the highest value over all version records. When the counts are per package
-    # every record has the same value, so this changes nothing. When they are per version (only
-    # advisories affecting that version), the latest version often shows 0 because its
-    # advisories are fixed, and the maximum recovers the package's history.
-    f["ghsa_total"] = f["ghsa_12m"] = f["ghsa_3m"] = 0.0
-    f["ghsa_monthly"] = [0.0] * N_MONTHS  # all severities per month, M0 first (for the rule)
+    f.update(ghsa_history(records))
+    f.update(github_features(latest))
+    return f
+
+
+def ghsa_history(records: list[dict]) -> dict:
+    """Advisory history features from the GHSA columns alone (also the fallback input when
+    other columns of the records are unusable).
+
+    The highest value over all version records. When the counts are per package every record
+    has the same value, so this changes nothing. When they are per version (only advisories
+    affecting that version), the latest version often shows 0 because its advisories are
+    fixed, and the maximum recovers the package's history.
+    """
+    f: dict = {"ghsa_total": 0.0, "ghsa_12m": 0.0, "ghsa_3m": 0.0,
+               "ghsa_monthly": [0.0] * N_MONTHS}  # all severities per month, M0 first
     for sev in SEVERITIES + ["unknown"]:
         total = max(_num(r.get(f"ghsa_{sev}_count")) or 0.0 for r in records)
         monthly = [max(v or 0.0 for v in month)
@@ -121,7 +157,6 @@ def package_features(records: list[dict], prediction_date: date = PREDICTION_DAT
         f["ghsa_12m"] += sum(monthly)
         f["ghsa_3m"] += sum(monthly[:3])
         f["ghsa_monthly"] = [a + b for a, b in zip(f["ghsa_monthly"], monthly)]
-    f.update(github_features(latest))
     return f
 
 

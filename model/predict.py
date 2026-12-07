@@ -15,7 +15,7 @@ see models.output_values.
 --package-column adds the package name as the first column.
 
 --model predicts every package; it uses the GitHub issue / PR columns where they are filled.
-Optional: with --github-model, that model predicts the packages whose GitHub columns are
+Optional: with --github-model FILE, that model predicts the packages whose GitHub columns are
 filled and --model the others (for a --model that was fitted without those columns).
 """
 from __future__ import annotations
@@ -27,12 +27,10 @@ from datetime import date
 from pathlib import Path
 
 from .data import read_records
-from .features import (GITHUB_PREFIX, PREDICTION_DATE, SEVERITIES, group_by_package,
-                       package_features)
-from .models import (load_model, output_values, predict_blend, predict_hurdle,
-                     predict_lightgbm, predict_poisson)
-
-GITHUB_MODEL = Path("model/round1_github_model.json")
+from .features import (GITHUB_PREFIX, PREDICTION_DATE, SEVERITIES, ghsa_history,
+                       group_by_package, package_features)
+from .models import (RULE_SHRINK, load_model, output_values, predict_blend, predict_hurdle,
+                     predict_lightgbm, predict_poisson, predict_rate_rule)
 
 
 def has_github(features: dict) -> bool:
@@ -70,6 +68,13 @@ def predict_packages(model: dict, groups: dict[str, list[dict]],
     return dict(zip(names, predictions))
 
 
+def history_rule(model: dict, records: list[dict]) -> dict[str, float]:
+    """Counts from the model's rate rule on the GHSA history columns alone: the fallback when
+    the full prediction fails (for example an unreadable timestamp in another column)."""
+    return predict_rate_rule(ghsa_history(records), model.get("prior"),
+                             model.get("shrink", RULE_SHRINK), model.get("decay_tau"))
+
+
 def read_input(path: Path) -> list[dict]:
     if path.suffix in (".sqlite", ".db"):
         return read_records(path)
@@ -81,11 +86,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("records", type=Path)
     parser.add_argument("--model", type=Path, default=Path("model/round5_model.json"))
-    parser.add_argument("--github-model", type=Path, default=GITHUB_MODEL,
-                        help="model for packages whose issue / PR columns are filled "
-                             "(skipped if the file does not exist)")
-    parser.add_argument("--no-github-model", action="store_true",
-                        help="use --model for every package")
+    parser.add_argument("--github-model", type=Path,
+                        help="model for packages whose issue / PR columns are filled")
     parser.add_argument("--prediction-date", type=date.fromisoformat, default=PREDICTION_DATE)
     parser.add_argument("--out", type=Path, help="CSV file (default: standard output)")
     parser.add_argument("--package-column", action="store_true",
@@ -93,9 +95,7 @@ def main() -> None:
     args = parser.parse_args()
 
     model = load_model(args.model)
-    github_model = None
-    if not args.no_github_model and args.github_model.exists():
-        github_model = load_model(args.github_model)
+    github_model = load_model(args.github_model) if args.github_model else None
     groups = group_by_package(read_input(args.records))
     out = open(args.out, "w", newline="", encoding="utf-8") if args.out else sys.stdout
     try:

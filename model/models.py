@@ -270,6 +270,8 @@ def predict_blend(model: dict, feature_dicts: list[dict]) -> list[dict[str, floa
 # Unknown severity is not modelled; its probability of no advisory is 1.
 
 def prob_no_advisory(counts: dict[str, float], kappa: float = 1.0) -> dict[str, float]:
+    if not all(math.isfinite(counts[sev]) and counts[sev] >= 0 for sev in SEVERITIES):
+        raise ValueError(f"unusable counts: {counts}")
     total = sum(counts[sev] for sev in SEVERITIES)
     if total < 1e-12:
         return {sev: 1.0 for sev in SEVERITIES + ["unknown"]}

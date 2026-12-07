@@ -7,14 +7,14 @@ then downloads the test records (CSV, one package), predicts, and uploads a CSV 
 record of target columns. GET /health tells the caller that the service is up.
 Protocol and field names follow https://github.com/riehlegroup/pcom-course-setup.
 
-If anything goes wrong (download, unreadable records, model error), "no new advisories" is
-uploaded (counts 0, or probabilities of no advisory 1): a fair default, and better than no
-upload.
+If the full prediction fails (for example an unreadable cell in a column other than the
+advisory history), the model's rate rule on the GHSA history columns alone is used. If that
+fails too (download, unreadable records), "no new advisories" is uploaded (counts 0, or
+probabilities of no advisory 1): a fair default, and better than no upload.
 
 Environment: PCOM_MODEL = path of the model file (default: model/round5_model.json),
-PCOM_GITHUB_MODEL = model for records with GitHub issue / PR columns (default:
-model/round1_github_model.json, skipped if missing), PCOM_ROUNDS_DIR = where the test records
-of each round are kept (default: rounds/ next to model/). See model/predict.py.
+PCOM_ROUNDS_DIR = where the test records of each round are kept (default: rounds/ next to
+model/). See model/predict.py.
 """
 from __future__ import annotations
 
@@ -33,7 +33,7 @@ from pydantic import BaseModel
 
 from .features import SEVERITIES, group_by_package
 from .models import load_model, output_values
-from .predict import predict_packages
+from .predict import history_rule, predict_packages
 
 log = logging.getLogger("service")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
@@ -43,9 +43,6 @@ TARGETS = [f"target_ghsa_{sev}_count_90d" for sev in ALL_SEVERITIES]
 MODEL_PATH = Path(os.environ.get("PCOM_MODEL")
                   or Path(__file__).resolve().parent / "round5_model.json")
 MODEL = load_model(MODEL_PATH)
-GITHUB_MODEL_PATH = Path(os.environ.get("PCOM_GITHUB_MODEL")
-                         or Path(__file__).resolve().parent / "round1_github_model.json")
-GITHUB_MODEL = load_model(GITHUB_MODEL_PATH) if GITHUB_MODEL_PATH.exists() else None
 ROUNDS_DIR = Path(os.environ.get("PCOM_ROUNDS_DIR")
                   or Path(__file__).resolve().parent.parent / "rounds")
 TIMEOUT = 30
@@ -66,11 +63,18 @@ def predict_values(records_csv: str) -> dict[str, float]:
     name = max(groups, key=lambda n: len(groups[n]))
     if len(groups) > 1:  # one record is expected back, so only one package can be answered
         log.warning("%d packages in the input, predicting %s", len(groups), name)
-    pred = predict_packages(MODEL, {name: groups[name]}, github_model=GITHUB_MODEL)[name]
-    values = output_values(MODEL, pred)
+    try:
+        pred = predict_packages(MODEL, {name: groups[name]})[name]
+        values = output_values(MODEL, pred)  # raises on non-finite or negative counts
+        how = "model"
+    except Exception:
+        log.exception("full prediction failed for %s, using the history rule", name)
+        pred = history_rule(MODEL, groups[name])
+        values = output_values(MODEL, pred)
+        how = "history rule"
     if not all(math.isfinite(v) and v >= 0 for v in values.values()):
         raise ValueError(f"unusable prediction for {name}: {values}")
-    log.info("%s (%d records): counts %s -> upload %s", name, len(groups[name]),
+    log.info("%s (%d records, %s): counts %s -> upload %s", name, len(groups[name]), how,
              " ".join(f"{sev}={pred[sev]:.4f}" for sev in SEVERITIES),
              " ".join(f"{sev}={values[sev]:.4f}" for sev in ALL_SEVERITIES))
     return {f"target_ghsa_{sev}_count_90d": values[sev] for sev in ALL_SEVERITIES}

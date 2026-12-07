@@ -17,7 +17,7 @@ from model.models import load_model
 COUNT_MODEL = Path(__file__).resolve().parent.parent / "model" / "round4_model.json"
 
 
-def records_csv(packages=("a",), versions=("1.0.0", "1.1.0"), purl=True) -> str:
+def records_csv(packages=("a",), versions=("1.0.0", "1.1.0"), purl=True, recent="0") -> str:
     rows = []
     for name in packages:
         for version in versions:
@@ -29,7 +29,7 @@ def records_csv(packages=("a",), versions=("1.0.0", "1.1.0"), purl=True) -> str:
             for sev in SEVERITIES + ["unknown"]:
                 row[f"ghsa_{sev}_count"] = "2"
                 for i in range(12):
-                    row[f"ghsa_{sev}_count_M{i}"] = "0"
+                    row[f"ghsa_{sev}_count_M{i}"] = recent if i == 0 else "0"
             rows.append(row)
     out = io.StringIO()
     writer = csv.DictWriter(out, fieldnames=list(rows[0]))
@@ -121,6 +121,22 @@ class ServiceTests(unittest.TestCase):
     @staticmethod
     def broken(url, timeout):
         raise ConnectionError("no network")
+
+    def test_unreadable_cells_use_the_history_rule(self):
+        text = records_csv(recent="1").replace("2026-01-01T00:00:00.000Z", "not a timestamp")
+        values = self.check_shape(self.run_round(
+            lambda url, timeout: FakeResponse(text.encode("utf-8"))))
+        self.check_probabilities(values)  # not all 1: the advisory history is still used
+        empty = records_csv().replace(",1,,", ",,,")  # dependency count, downloads M0 empty
+        self.assertNotEqual(empty, records_csv())
+        clean = self.check_shape(self.run_round(
+            lambda url, timeout: FakeResponse(empty.encode("utf-8"))))
+        text = empty.replace(",,,", ",nan,inf,")  # non-finite cells count as empty ones
+        self.assertEqual(self.check_shape(self.run_round(
+            lambda url, timeout: FakeResponse(text.encode("utf-8")))), clean)
+
+    def test_no_second_model(self):
+        self.assertFalse(hasattr(service, "GITHUB_MODEL"))
 
     def test_failures_upload_no_advisories(self):
         for get in (self.broken, lambda url, timeout: FakeResponse(b""),
