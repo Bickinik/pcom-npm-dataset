@@ -80,8 +80,8 @@ It needs the packages in `requirements-model.txt`; the collector stays standard 
 # fit and predict
 python -m model.train --snapshot cache/clean_2026-04-01/training_data.sqlite 2026-04-01 \
     --downloads-from data_full/training_data.sqlite 2026-07-01 --future-weight 0 \
-    --kind blend --rule-weight 0.8 --out model/round3_model.json
-python -m model.predict records.csv --model model/round3_model.json --out predictions.csv
+    --kind blend --rule-weight 0.8 --decay-tau 180 --out model/round4_model.json
+python -m model.predict records.csv --model model/round4_model.json --out predictions.csv
 
 # backtest: 5 folds split by package
 python -m model.backtest --test data_full/training_data.sqlite 2026-07-01
@@ -97,7 +97,15 @@ python -m npmdata.build_dataset --advisory-db ../advisory-database \
 columns (`target_ghsa_<severity>_count_90d`), one record per package in the input. The counts
 are floats; `unknown` is always 0 because it is not modelled.
 
-Round 3 model (`model/round3_model.json`, used by the service): 0.8 x a rate rule + 0.2 x a
+Round 4 model (`model/round4_model.json`, used by the service): the round 3 model with a
+different rate rule. Instead of the mean of the 6-month and 12-month rates, the rule weights
+the package's advisories of each of the last 12 months by e^(-age / 180 days), where a month's
+age is the mean age of its days, and scales the result to 90 days. Recent advisories count more
+than older ones: an advisory last month counts about 1.7 times as much as one 3 months earlier and
+about 6 times as much as one in the oldest month. The severity split and the hurdle part are the same
+as in round 3 (`--decay-tau 180`, otherwise the same training command).
+
+Round 3 model (`model/round3_model.json`): 0.8 x a rate rule + 0.2 x a
 hurdle model. The rule continues the package's own advisory rate (the mean of its last 6 and 12
 months, scaled to 90 days) and splits it by the package's severity mix, shrunk towards the mix
 of all packages. The hurdle model works like the one of round 2, with all packages weighted

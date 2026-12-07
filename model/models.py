@@ -96,7 +96,7 @@ def predict_poisson(model: dict, features: dict) -> dict[str, float]:
 
 # downloads_12m is left out: snapshots with borrowed downloads only cover part of the 12 months.
 # latest_major is a missing value for records without a purl.
-LIGHTGBM_EXCLUDE = {"downloads_12m"}
+LIGHTGBM_EXCLUDE = {"downloads_12m", "ghsa_monthly"}
 LIGHTGBM_PARAMS = dict(n_estimators=300, learning_rate=0.03, num_leaves=8, min_child_samples=20,
                        subsample=0.8, subsample_freq=1, colsample_bytree=0.8)
 
@@ -200,17 +200,29 @@ def predict_hurdle(model: dict, feature_dicts: list[dict]) -> list[dict[str, flo
 # advisory rates, scaled to 90 days. The rate is computed over all severities and split by the
 # package's severity mix, shrunk towards the mix of all packages. The hurdle model uses the
 # other features too, such as release activity and downloads.
+# With a decay time tau the rate instead weights each of the last 12 months by e^(-age / tau),
+# so recent months count more than older ones.
 
 RULE_SHRINK = 2.0  # pseudo-advisories of the overall severity mix added to each package's mix
 
 
+def decay_rate(monthly: list[float], tau: float) -> float:
+    """Advisories per 90 days from monthly counts (M0 first), weighted by e^(-age / tau).
+
+    Month i has a mean age of 30.4 i + 15 days; the weights are normalised over 365 days.
+    """
+    norm = tau * (1 - math.exp(-365 / tau))
+    return sum(c * math.exp(-(30.4 * i + 15) / tau) for i, c in enumerate(monthly)) / norm * 90
+
+
 def predict_rate_rule(features: dict, prior: dict[str, float] | None = None,
-                      shrink: float = RULE_SHRINK) -> dict[str, float]:
+                      shrink: float = RULE_SHRINK, tau: float | None = None) -> dict[str, float]:
     rate = {sev: (features[f"ghsa_{sev}_6m"] * 90 / 182 + features[f"ghsa_{sev}_12m"] * 90 / 365) / 2
             for sev in SEVERITIES}
     if prior is None:
         return rate
-    total = sum(rate.values())
+    total = (sum(rate.values()) if tau is None
+             else decay_rate(features["ghsa_monthly"], tau))
     hist = {sev: features[f"ghsa_{sev}_total"] for sev in SEVERITIES}
     n = sum(hist.values())
     return {sev: total * (hist[sev] + shrink * prior[sev]) / (n + shrink) for sev in SEVERITIES}
@@ -224,17 +236,23 @@ def severity_prior(packages: list[dict]) -> dict[str, float]:
 
 
 def fit_blend(packages: list[dict], weights: list[float], rule_weight: float = 0.8,
-              count_weights: list[float] | None = None, exclude: tuple[str, ...] = ()) -> dict:
+              count_weights: list[float] | None = None, exclude: tuple[str, ...] = (),
+              decay_tau: float | None = None) -> dict:
     hurdle = fit_hurdle(packages, weights, count_weights, exclude=exclude)
-    return {"kind": "blend", "rule": "mean of 6m and 12m rates, pooled over severities",
-            "rule_weight": rule_weight, "prior": severity_prior(packages),
-            "shrink": RULE_SHRINK, "hurdle": hurdle}
+    model = {"kind": "blend", "rule": "mean of 6m and 12m rates, pooled over severities",
+             "rule_weight": rule_weight, "prior": severity_prior(packages),
+             "shrink": RULE_SHRINK, "hurdle": hurdle}
+    if decay_tau is not None:
+        model["rule"] = "12 monthly counts weighted by e^(-age / tau), pooled over severities"
+        model["decay_tau"] = decay_tau
+    return model
 
 
 def predict_blend(model: dict, feature_dicts: list[dict]) -> list[dict[str, float]]:
     w = model["rule_weight"]
     learned = predict_hurdle(model["hurdle"], feature_dicts)
-    rules = (predict_rate_rule(f, model.get("prior"), model.get("shrink", RULE_SHRINK))
+    rules = (predict_rate_rule(f, model.get("prior"), model.get("shrink", RULE_SHRINK),
+                               model.get("decay_tau"))
              for f in feature_dicts)
     return [{sev: w * rule[sev] + (1 - w) * h[sev] for sev in SEVERITIES}
             for rule, h in zip(rules, learned)]

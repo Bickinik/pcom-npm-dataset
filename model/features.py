@@ -107,6 +107,7 @@ def package_features(records: list[dict], prediction_date: date = PREDICTION_DAT
     # advisories affecting that version), the latest version often shows 0 because its
     # advisories are fixed, and the maximum recovers the package's history.
     f["ghsa_total"] = f["ghsa_12m"] = f["ghsa_3m"] = 0.0
+    f["ghsa_monthly"] = [0.0] * N_MONTHS  # all severities per month, M0 first (for the rule)
     for sev in SEVERITIES + ["unknown"]:
         total = max(_num(r.get(f"ghsa_{sev}_count")) or 0.0 for r in records)
         monthly = [max(v or 0.0 for v in month)
@@ -119,6 +120,7 @@ def package_features(records: list[dict], prediction_date: date = PREDICTION_DAT
         f["ghsa_total"] += total
         f["ghsa_12m"] += sum(monthly)
         f["ghsa_3m"] += sum(monthly[:3])
+        f["ghsa_monthly"] = [a + b for a, b in zip(f["ghsa_monthly"], monthly)]
     f.update(github_features(latest))
     return f
 

@@ -38,6 +38,9 @@ def main() -> None:
                              "blend: --rule-weight x rate rule + the rest x hurdle model")
     parser.add_argument("--rule-weight", type=float, default=0.8,
                         help="share of the rate rule in --kind blend")
+    parser.add_argument("--decay-tau", type=float,
+                        help="--kind blend: rule from the monthly counts weighted by "
+                             "e^(-age / tau days) instead of the 6m / 12m mean")
     parser.add_argument("--downloads-from", nargs=2, metavar=("SQLITE", "DATE"),
                         help="later snapshot to borrow the download columns from, for "
                              "snapshots built with --skip-downloads (see data.borrow_downloads)")
@@ -84,7 +87,7 @@ def main() -> None:
             model = fit_hurdle(packages, weights, base_weights, exclude=tuple(args.exclude))
         else:
             model = fit_blend(packages, weights, args.rule_weight, base_weights,
-                              exclude=tuple(args.exclude))
+                              exclude=tuple(args.exclude), decay_tau=args.decay_tau)
     elif args.kind == "lightgbm":
         params = {}
         for item in args.param:

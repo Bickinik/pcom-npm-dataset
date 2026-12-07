@@ -215,6 +215,23 @@ class ModelTests(unittest.TestCase):
         self.assertAlmostEqual(pooled["high"], rule["high"] * (6 + 0.8) / 8)
         self.assertAlmostEqual(pooled["moderate"], rule["high"] * 0.8 / 8)
 
+    def test_decay_rule(self):
+        r = record("pkg:npm/a@1.0.0", "2026-01-01T00:00:00.000Z", ghsa_high_count=6,
+                   ghsa_high_count_M1=2, ghsa_high_count_M8=4)
+        f = features.package_features([r], PRED)
+        self.assertEqual(f["ghsa_monthly"][1], 2)
+        self.assertEqual(f["ghsa_monthly"][8], 4)
+        # an even rate of one advisory per month gives about 90 / 30.4 per 90 days
+        self.assertAlmostEqual(models.decay_rate([1.0] * 12, 180), 90 / 30.4, delta=0.03)
+        # the same advisory counts more in a recent month than in an old one
+        self.assertGreater(models.decay_rate([1] + [0] * 11, 180),
+                           models.decay_rate([0] * 11 + [1], 180))
+        prior = {"low": 0.1, "moderate": 0.4, "high": 0.4, "critical": 0.1}
+        decayed = models.predict_rate_rule(f, prior, shrink=2.0, tau=180)
+        self.assertAlmostEqual(sum(decayed.values()), models.decay_rate(f["ghsa_monthly"], 180))
+        self.assertAlmostEqual(decayed["high"], sum(decayed.values()) * (6 + 0.8) / 8)
+        self.assertIn("ghsa_monthly", models.LIGHTGBM_EXCLUDE)  # not a tree feature
+
     def test_metrics(self):
         mae, rmse, dev = metrics([(1.0, 1.0), (0.0, 2.0)])
         self.assertAlmostEqual(mae, 1.0)

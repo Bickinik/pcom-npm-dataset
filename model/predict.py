@@ -1,6 +1,6 @@
 """Predict the four 90-day advisory counts for every package in a records file.
 
-    python -m model.predict records.csv --model model/round3_model.json --out predictions.csv
+    python -m model.predict records.csv --model model/round4_model.json --out predictions.csv
 
 Input: a CSV (or .sqlite with a training_data table) in the official record schema, one row
 per stable version. Target columns are ignored if present. The purl column may be missing:
@@ -78,7 +78,7 @@ def read_input(path: Path) -> list[dict]:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("records", type=Path)
-    parser.add_argument("--model", type=Path, default=Path("model/round3_model.json"))
+    parser.add_argument("--model", type=Path, default=Path("model/round4_model.json"))
     parser.add_argument("--github-model", type=Path, default=GITHUB_MODEL,
                         help="model for packages whose issue / PR columns are filled "
                              "(skipped if the file does not exist)")

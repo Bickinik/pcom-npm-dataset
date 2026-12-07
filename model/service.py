@@ -10,7 +10,7 @@ Protocol and field names follow https://github.com/riehlegroup/pcom-course-setup
 If anything goes wrong (download, unreadable records, model error), all zeros are uploaded:
 a prediction of no new advisories is a fair default, and better than no upload.
 
-Environment: PCOM_MODEL = path of the model file (default: model/round3_model.json),
+Environment: PCOM_MODEL = path of the model file (default: model/round4_model.json),
 PCOM_GITHUB_MODEL = model for records with GitHub issue / PR columns (default:
 model/round1_github_model.json, skipped if missing), PCOM_ROUNDS_DIR = where the test records
 of each round are kept (default: rounds/ next to model/). See model/predict.py.
@@ -39,7 +39,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
 
 TARGETS = [f"target_ghsa_{sev}_count_90d" for sev in SEVERITIES + ["unknown"]]
 MODEL_PATH = Path(os.environ.get("PCOM_MODEL")
-                  or Path(__file__).resolve().parent / "round3_model.json")
+                  or Path(__file__).resolve().parent / "round4_model.json")
 MODEL = load_model(MODEL_PATH)
 GITHUB_MODEL_PATH = Path(os.environ.get("PCOM_GITHUB_MODEL")
                          or Path(__file__).resolve().parent / "round1_github_model.json")
