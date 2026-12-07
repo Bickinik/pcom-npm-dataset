@@ -174,6 +174,7 @@ npmdata/downloads.py     daily downloads -> monthly sums
 npmdata/sources.py       HTTP + cache (network)
 npmdata/github.py        issues and pull requests of a repository -> monthly columns
 npmdata/fetch_github.py  fetch issues and pull requests for the packages of a dataset
+npmdata/fetch_github_security.py  issues and pull requests with security words in the title
 npmdata/build_dataset.py orchestration, SQLite + CSV output
 npmdata/sample_names.py  random package names for the full run
 model/features.py        records of one package -> feature vector
