@@ -19,7 +19,8 @@ from pathlib import Path
 from .backtest import weights_for
 from .data import load_packages, read_names
 from .features import group_by_package
-from .models import fit_blend, fit_hurdle, fit_lightgbm, fit_poisson, save_model
+from .models import (PROB_OUTPUT, fit_blend, fit_hurdle, fit_lightgbm, fit_poisson,
+                     save_model)
 
 
 def main() -> None:
@@ -41,6 +42,12 @@ def main() -> None:
     parser.add_argument("--decay-tau", type=float,
                         help="--kind blend: rule from the monthly counts weighted by "
                              "e^(-age / tau days) instead of the 6m / 12m mean")
+    parser.add_argument("--output", choices=["counts", PROB_OUTPUT], default="counts",
+                        help=f"{PROB_OUTPUT}: hand in the probability of no advisory per "
+                             "severity, computed from the counts (see models.prob_no_advisory)")
+    parser.add_argument("--selection-kappa", type=float, default=1.0,
+                        help=f"--output {PROB_OUTPUT}: how much more likely a package with an "
+                             "advisory is to be picked for prediction (1 = no selection)")
     parser.add_argument("--downloads-from", nargs=2, metavar=("SQLITE", "DATE"),
                         help="later snapshot to borrow the download columns from, for "
                              "snapshots built with --skip-downloads (see data.borrow_downloads)")
@@ -97,6 +104,9 @@ def main() -> None:
                              params=params, exclude=tuple(args.exclude))
     else:
         model = fit_poisson(packages, weights, other_period=other)
+    if args.output == PROB_OUTPUT:
+        model["output"] = PROB_OUTPUT
+        model["selection_kappa"] = args.selection_kappa
     model["trained_on"] = [d.isoformat() for d, _ in snapshots]
     model["future_weight"] = args.future_weight
     model["advisory_weight"] = args.advisory_weight

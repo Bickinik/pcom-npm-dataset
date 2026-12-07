@@ -1,6 +1,6 @@
-"""Predict the four 90-day advisory counts for every package in a records file.
+"""Predict the 90-day advisories of every package in a records file.
 
-    python -m model.predict records.csv --model model/round4_model.json --out predictions.csv
+    python -m model.predict records.csv --model model/round5_model.json --out predictions.csv
 
 Input: a CSV (or .sqlite with a training_data table) in the official record schema, one row
 per stable version. Target columns are ignored if present. The purl column may be missing:
@@ -8,8 +8,10 @@ the records are then grouped by package_created_at and the major version is a mi
 The static columns (size, file and dependency counts) are taken from the highest
 version, or from the newest release if there is no purl.
 Output: a CSV with the target columns of the record schema (target_ghsa_<severity>_count_90d),
-one record per package in the input, so one record for the usual one-package file. The counts
-for low, moderate, high and critical are floats; unknown is always 0 (not modelled).
+one record per package in the input, so one record for the usual one-package file. Depending
+on the model: the expected counts for low, moderate, high and critical (floats; unknown is
+always 0, not modelled), or the probability of no advisory per severity (unknown always 1),
+see models.output_values.
 --package-column adds the package name as the first column.
 
 --model predicts every package; it uses the GitHub issue / PR columns where they are filled.
@@ -27,8 +29,8 @@ from pathlib import Path
 from .data import read_records
 from .features import (GITHUB_PREFIX, PREDICTION_DATE, SEVERITIES, group_by_package,
                        package_features)
-from .models import (load_model, predict_blend, predict_hurdle, predict_lightgbm,
-                     predict_poisson)
+from .models import (load_model, output_values, predict_blend, predict_hurdle,
+                     predict_lightgbm, predict_poisson)
 
 GITHUB_MODEL = Path("model/round1_github_model.json")
 
@@ -78,7 +80,7 @@ def read_input(path: Path) -> list[dict]:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("records", type=Path)
-    parser.add_argument("--model", type=Path, default=Path("model/round4_model.json"))
+    parser.add_argument("--model", type=Path, default=Path("model/round5_model.json"))
     parser.add_argument("--github-model", type=Path, default=GITHUB_MODEL,
                         help="model for packages whose issue / PR columns are filled "
                              "(skipped if the file does not exist)")
@@ -102,8 +104,9 @@ def main() -> None:
         writer.writerow((["package"] if args.package_column else []) + targets)
         predictions = predict_packages(model, groups, args.prediction_date, github_model)
         for name, pred in predictions.items():
-            counts = [f"{pred[sev]:.4f}" for sev in SEVERITIES] + ["0"]
-            writer.writerow(([name] if args.package_column else []) + counts)
+            values = output_values(model, pred)
+            cells = [f"{values[sev]:.4f}" for sev in SEVERITIES + ["unknown"]]
+            writer.writerow(([name] if args.package_column else []) + cells)
     finally:
         if args.out:
             out.close()

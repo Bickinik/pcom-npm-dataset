@@ -8,6 +8,9 @@
              numeric features. The model used for predictions (see backtest.py).
 - hurdle:    a classifier for "any advisory in the window" x one Poisson count model per
              severity, fitted on the packages with an advisory.
+- blend:     a rate rule from the package's own recent advisories + a share of the hurdle.
+A model can instead hand in the probability of no advisory per severity, computed from its
+counts (see prob_no_advisory).
 """
 from __future__ import annotations
 
@@ -256,6 +259,45 @@ def predict_blend(model: dict, feature_dicts: list[dict]) -> list[dict[str, floa
              for f in feature_dicts)
     return [{sev: w * rule[sev] + (1 - w) * h[sev] for sev in SEVERITIES}
             for rule, h in zip(rules, learned)]
+
+
+# --- Probability of no advisory -----------------------------------------------------------
+# From the expected counts lam: P(no advisory of severity s) = e^(-lam_s), severities
+# independent. The packages to predict are picked by hand and are likely to get an advisory,
+# so a package with a chance p of any advisory is counted as one with chance
+# kappa p / (kappa p + 1 - p) (kappa = 1: no such selection). Given at least one advisory,
+# P(no s) = (e^(-lam_s) - e^(-L)) / (1 - e^(-L)) with L the summed counts.
+# Unknown severity is not modelled; its probability of no advisory is 1.
+
+def prob_no_advisory(counts: dict[str, float], kappa: float = 1.0) -> dict[str, float]:
+    total = sum(counts[sev] for sev in SEVERITIES)
+    if total < 1e-12:
+        return {sev: 1.0 for sev in SEVERITIES + ["unknown"]}
+    none = math.exp(-total)
+    p_any = 1 - none
+    picked = kappa * p_any / (kappa * p_any + 1 - p_any)
+    out = {sev: (1 - picked) + picked * (math.exp(-counts[sev]) - none) / p_any
+           for sev in SEVERITIES}
+    out = {sev: min(1.0, max(0.0, v)) for sev, v in out.items()}
+    out["unknown"] = 1.0
+    return out
+
+
+PROB_OUTPUT = "prob_no_advisory"  # model["output"]: predict probabilities of no advisory
+
+
+def output_values(model: dict, counts: dict[str, float] | None) -> dict[str, float]:
+    """The five values to hand in (low, moderate, high, critical, unknown) from the predicted
+    counts: the counts themselves (unknown 0), or the probabilities of no advisory if
+    model["output"] says so. counts None (prediction failed): all 0, or all 1 for
+    probabilities (no advisory)."""
+    if model.get("output") == PROB_OUTPUT:
+        if counts is None:
+            return {sev: 1.0 for sev in SEVERITIES + ["unknown"]}
+        return prob_no_advisory(counts, model.get("selection_kappa", 1.0))
+    if counts is None:
+        return {sev: 0.0 for sev in SEVERITIES + ["unknown"]}
+    return {**{sev: counts[sev] for sev in SEVERITIES}, "unknown": 0.0}
 
 
 def save_model(model: dict, path: Path) -> None:

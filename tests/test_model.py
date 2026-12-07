@@ -232,6 +232,32 @@ class ModelTests(unittest.TestCase):
         self.assertAlmostEqual(decayed["high"], sum(decayed.values()) * (6 + 0.8) / 8)
         self.assertIn("ghsa_monthly", models.LIGHTGBM_EXCLUDE)  # not a tree feature
 
+    def test_prob_no_advisory(self):
+        import math
+        counts = {"low": 0.0, "moderate": 0.5, "high": 1.0, "critical": 0.1}
+        p = models.prob_no_advisory(counts)  # no selection: e^(-count)
+        for sev in features.SEVERITIES:
+            self.assertAlmostEqual(p[sev], math.exp(-counts[sev]))
+        self.assertEqual(p["unknown"], 1.0)
+        picked = models.prob_no_advisory(counts, kappa=3)
+        self.assertEqual(picked["low"], 1.0)  # a severity with count 0 stays certain
+        for sev in ("moderate", "high", "critical"):  # selection makes advisories likelier
+            self.assertLess(picked[sev], p[sev])
+            self.assertGreaterEqual(picked[sev], 0.0)
+        self.assertEqual(models.prob_no_advisory(dict.fromkeys(features.SEVERITIES, 0.0), 3),
+                         dict.fromkeys(features.SEVERITIES + ["unknown"], 1.0))
+
+    def test_output_values(self):
+        counts = {"low": 0.0, "moderate": 0.5, "high": 1.0, "critical": 0.1}
+        self.assertEqual(models.output_values({}, counts), dict(counts, unknown=0.0))
+        self.assertEqual(models.output_values({}, None),
+                         dict.fromkeys(features.SEVERITIES + ["unknown"], 0.0))
+        prob = {"output": models.PROB_OUTPUT, "selection_kappa": 3.0}
+        self.assertEqual(models.output_values(prob, counts),
+                         models.prob_no_advisory(counts, 3.0))
+        self.assertEqual(models.output_values(prob, None),
+                         dict.fromkeys(features.SEVERITIES + ["unknown"], 1.0))
+
     def test_metrics(self):
         mae, rmse, dev = metrics([(1.0, 1.0), (0.0, 2.0)])
         self.assertAlmostEqual(mae, 1.0)

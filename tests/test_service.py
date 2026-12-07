@@ -12,6 +12,9 @@ except ImportError:  # the service needs requirements-service.txt
     service = None
 
 from model.features import SEVERITIES
+from model.models import load_model
+
+COUNT_MODEL = Path(__file__).resolve().parent.parent / "model" / "round4_model.json"
 
 
 def records_csv(packages=("a",), versions=("1.0.0", "1.1.0"), purl=True) -> str:
@@ -81,33 +84,48 @@ class ServiceTests(unittest.TestCase):
 
     def test_round(self):
         data = ("﻿" + records_csv()).encode("utf-8")  # with a byte order mark
-        values = self.check_shape(self.run_round(lambda url, timeout: FakeResponse(data)))
-        self.assertGreater(sum(values[:4]), 0)
-        self.assertEqual(values[4], 0)  # unknown
+        self.assertEqual(service.MODEL.get("output"), "prob_no_advisory")
+        self.check_probabilities(
+            self.check_shape(self.run_round(lambda url, timeout: FakeResponse(data))))
         self.assertEqual([p.read_bytes() for p in self.rounds.iterdir()], [data])
+
+    def check_probabilities(self, values):
+        """The default model hands in probabilities of no advisory; unknown is always 1."""
+        self.assertTrue(all(0 <= v <= 1 for v in values))
+        self.assertLess(min(values[:4]), 1)  # the records have advisories in their history
+        self.assertEqual(values[4], 1)
+
+    def test_round_with_a_count_model(self):
+        data = records_csv().encode("utf-8")
+        with mock.patch.object(service, "MODEL", load_model(COUNT_MODEL)):
+            values = self.check_shape(self.run_round(lambda url, timeout: FakeResponse(data)))
+            self.assertGreater(sum(values[:4]), 0)
+            self.assertEqual(values[4], 0)  # unknown
+            self.assertEqual(self.check_shape(self.run_round(self.broken)), [0, 0, 0, 0, 0])
 
     def test_round_works_if_records_cannot_be_saved(self):
         self.rounds.write_text("a file, not a directory")
         data = records_csv().encode("utf-8")
-        values = self.check_shape(self.run_round(lambda url, timeout: FakeResponse(data)))
-        self.assertGreater(sum(values[:4]), 0)
+        self.check_probabilities(
+            self.check_shape(self.run_round(lambda url, timeout: FakeResponse(data))))
 
     def test_round_without_purl_column(self):
         data = records_csv(purl=False).encode("utf-8")
-        values = self.check_shape(self.run_round(lambda url, timeout: FakeResponse(data)))
-        self.assertGreater(sum(values[:4]), 0)
+        self.check_probabilities(
+            self.check_shape(self.run_round(lambda url, timeout: FakeResponse(data))))
 
     def test_several_packages_still_give_one_record(self):
         data = records_csv(packages=("a", "b")).encode("utf-8")
         self.check_shape(self.run_round(lambda url, timeout: FakeResponse(data)))
 
-    def test_failures_upload_zeros(self):
-        def broken(url, timeout):
-            raise ConnectionError("no network")
+    @staticmethod
+    def broken(url, timeout):
+        raise ConnectionError("no network")
 
-        for get in (broken, lambda url, timeout: FakeResponse(b""),
+    def test_failures_upload_no_advisories(self):
+        for get in (self.broken, lambda url, timeout: FakeResponse(b""),
                     lambda url, timeout: FakeResponse(b"not,a,records,file\n1,2,3,4\n")):
-            self.assertEqual(self.check_shape(self.run_round(get)), [0, 0, 0, 0, 0])
+            self.assertEqual(self.check_shape(self.run_round(get)), [1, 1, 1, 1, 1])
 
 
 if __name__ == "__main__":

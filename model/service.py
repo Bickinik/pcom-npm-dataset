@@ -7,10 +7,11 @@ then downloads the test records (CSV, one package), predicts, and uploads a CSV 
 record of target columns. GET /health tells the caller that the service is up.
 Protocol and field names follow https://github.com/riehlegroup/pcom-course-setup.
 
-If anything goes wrong (download, unreadable records, model error), all zeros are uploaded:
-a prediction of no new advisories is a fair default, and better than no upload.
+If anything goes wrong (download, unreadable records, model error), "no new advisories" is
+uploaded (counts 0, or probabilities of no advisory 1): a fair default, and better than no
+upload.
 
-Environment: PCOM_MODEL = path of the model file (default: model/round4_model.json),
+Environment: PCOM_MODEL = path of the model file (default: model/round5_model.json),
 PCOM_GITHUB_MODEL = model for records with GitHub issue / PR columns (default:
 model/round1_github_model.json, skipped if missing), PCOM_ROUNDS_DIR = where the test records
 of each round are kept (default: rounds/ next to model/). See model/predict.py.
@@ -31,15 +32,16 @@ from fastapi import BackgroundTasks, FastAPI
 from pydantic import BaseModel
 
 from .features import SEVERITIES, group_by_package
-from .models import load_model
+from .models import load_model, output_values
 from .predict import predict_packages
 
 log = logging.getLogger("service")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
 
-TARGETS = [f"target_ghsa_{sev}_count_90d" for sev in SEVERITIES + ["unknown"]]
+ALL_SEVERITIES = SEVERITIES + ["unknown"]
+TARGETS = [f"target_ghsa_{sev}_count_90d" for sev in ALL_SEVERITIES]
 MODEL_PATH = Path(os.environ.get("PCOM_MODEL")
-                  or Path(__file__).resolve().parent / "round4_model.json")
+                  or Path(__file__).resolve().parent / "round5_model.json")
 MODEL = load_model(MODEL_PATH)
 GITHUB_MODEL_PATH = Path(os.environ.get("PCOM_GITHUB_MODEL")
                          or Path(__file__).resolve().parent / "round1_github_model.json")
@@ -56,8 +58,8 @@ class EvaluationBody(BaseModel):
     prediction_upload_endpoint: str
 
 
-def predict_counts(records_csv: str) -> dict[str, float]:
-    """Records of one package as CSV text -> {target column: count}."""
+def predict_values(records_csv: str) -> dict[str, float]:
+    """Records of one package as CSV text -> {target column: value to hand in}."""
     groups = group_by_package(list(csv.DictReader(io.StringIO(records_csv))))
     if not groups:
         raise ValueError("no records in the input")
@@ -65,20 +67,24 @@ def predict_counts(records_csv: str) -> dict[str, float]:
     if len(groups) > 1:  # one record is expected back, so only one package can be answered
         log.warning("%d packages in the input, predicting %s", len(groups), name)
     pred = predict_packages(MODEL, {name: groups[name]}, github_model=GITHUB_MODEL)[name]
-    counts = {f"target_ghsa_{sev}_count_90d": pred[sev] for sev in SEVERITIES}
-    if not all(math.isfinite(v) and v >= 0 for v in counts.values()):
-        raise ValueError(f"unusable prediction for {name}: {counts}")
-    log.info("%s (%d records): %s", name, len(groups[name]),
-             " ".join(f"{sev}={pred[sev]:.4f}" for sev in SEVERITIES))
-    return counts
+    values = output_values(MODEL, pred)
+    if not all(math.isfinite(v) and v >= 0 for v in values.values()):
+        raise ValueError(f"unusable prediction for {name}: {values}")
+    log.info("%s (%d records): counts %s -> upload %s", name, len(groups[name]),
+             " ".join(f"{sev}={pred[sev]:.4f}" for sev in SEVERITIES),
+             " ".join(f"{sev}={values[sev]:.4f}" for sev in ALL_SEVERITIES))
+    return {f"target_ghsa_{sev}_count_90d": values[sev] for sev in ALL_SEVERITIES}
 
 
-def to_csv(counts: dict[str, float]) -> str:
-    """One header line and one record; columns that are not predicted (unknown) are 0."""
+def to_csv(values: dict[str, float] | None) -> str:
+    """One header line and one record; None (prediction failed) gives the model's default."""
+    if values is None:
+        default = output_values(MODEL, None)
+        values = {f"target_ghsa_{sev}_count_90d": default[sev] for sev in ALL_SEVERITIES}
     out = io.StringIO()
     writer = csv.writer(out, lineterminator="\n")
     writer.writerow(TARGETS)
-    writer.writerow([f"{counts[t]:.4f}" if t in counts else "0" for t in TARGETS])
+    writer.writerow([f"{values[t]:.4f}" for t in TARGETS])
     return out.getvalue()
 
 
@@ -94,17 +100,17 @@ def save_records(content: bytes) -> None:
 
 
 def run_round(download_url: str, upload_url: str) -> None:
-    counts: dict[str, float] = {}
+    values: dict[str, float] | None = None
     content = None
     try:
         response = requests.get(download_url, timeout=TIMEOUT)
         response.raise_for_status()
         content = response.content
-        counts = predict_counts(content.decode("utf-8-sig"))
+        values = predict_values(content.decode("utf-8-sig"))
     except Exception:
-        log.exception("prediction failed, uploading zeros")
+        log.exception("prediction failed, uploading the default (no new advisories)")
     try:
-        files = {"predictions": ("prediction.csv", to_csv(counts), "text/csv")}
+        files = {"predictions": ("prediction.csv", to_csv(values), "text/csv")}
         response = requests.post(upload_url, files=files, timeout=TIMEOUT)
         log.info("upload: HTTP %d %s", response.status_code, response.text[:2000])
     except Exception:
