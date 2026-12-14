@@ -1,6 +1,6 @@
 """Predict the 90-day advisories of every package in a records file.
 
-    python -m model.predict records.csv --model model/round5_model.json --out predictions.csv
+    python -m model.predict records.csv --model model/round4_model.json --out predictions.csv
 
 Input: a CSV (or .sqlite with a training_data table) in the official record schema, one row
 per stable version. Target columns are ignored if present. The purl column may be missing:
@@ -85,7 +85,7 @@ def read_input(path: Path) -> list[dict]:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("records", type=Path)
-    parser.add_argument("--model", type=Path, default=Path("model/round5_model.json"))
+    parser.add_argument("--model", type=Path, default=Path("model/round4_model.json"))
     parser.add_argument("--github-model", type=Path,
                         help="model for packages whose issue / PR columns are filled")
     parser.add_argument("--prediction-date", type=date.fromisoformat, default=PREDICTION_DATE)

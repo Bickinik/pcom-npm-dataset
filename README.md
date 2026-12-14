@@ -78,13 +78,18 @@ and, from round 5 on, into the probability of no new advisory per severity.
 It needs the packages in `requirements-model.txt`; the collector stays standard library only.
 
 ```bash
-# fit and predict
+# fit and predict (count model used by the service)
+python -m model.train --snapshot cache/clean_2026-04-01/training_data.sqlite 2026-04-01 \
+    --downloads-from data_full/training_data.sqlite 2026-07-01 --future-weight 0 \
+    --kind blend --rule-weight 0.8 --decay-tau 180 --out model/round4_model.json
+python -m model.predict records.csv --model model/round4_model.json --out predictions.csv
+
+# probability model (probabilities of no advisory)
 python -m model.train --snapshot cache/clean_2026-04-01/training_data.sqlite 2026-04-01 \
     --downloads-from data_full/training_data.sqlite 2026-07-01 --future-weight 0 \
     --kind blend --rule-weight 0.5 --decay-tau 180 \
     --classifier-param num_leaves=4 --classifier-param min_child_samples=100 \
-    --output prob_no_advisory --selection-kappa 3 --out model/round5_model.json
-python -m model.predict records.csv --model model/round5_model.json --out predictions.csv
+    --output prob_no_advisory --out model/round5_model.json
 
 # backtest: 5 folds split by package
 python -m model.backtest --test data_full/training_data.sqlite 2026-07-01
@@ -99,20 +104,18 @@ python -m npmdata.build_dataset --advisory-db ../advisory-database \
 `model.predict` reads a CSV in the record schema and writes a CSV with the schema's target
 columns (`target_ghsa_<severity>_count_90d`), one record per package in the input. A count
 model writes the expected counts as floats (`unknown` is always 0 because it is not modelled);
-the round 5 model writes the probabilities of no advisory (`unknown` always 1).
+a probability model (`model/round5_model.json`) writes the probabilities of no advisory
+(`unknown` always 1).
 
-Round 5 model (`model/round5_model.json`, used by the service): counts from the round 4 parts,
+Probability model (`model/round5_model.json`): counts from the round 4 parts,
 turned into the probability of no new advisory in the 90 days, per severity. The counts are
 0.5 x the same decay rate rule + 0.5 x the hurdle model, whose classifier is kept simple
 (trees with 4 leaves, at least 100 packages per leaf), so it relies on broad patterns. With independent severities
-and expected counts lam, P(no advisory of severity s) = e^(-lam_s). The packages to predict
-are picked by hand and are likely to get an advisory, so a package whose chance of any advisory
-is p is treated as one with chance kappa p / (kappa p + 1 - p), kappa = 3; given at least one
-advisory, P(no s) = (e^(-lam_s) - e^(-L)) / (1 - e^(-L)), L = the summed counts. Example: counts
-0 / 1 / 0.3 / 0.1 (low / moderate / high / critical) give 1 / 0.37 / 0.74 / 0.90 without and
-1 / 0.24 / 0.69 / 0.89 with the selection step. Fitted with the command above.
+and expected counts lam, P(no advisory of severity s) = e^(-lam_s). Example: counts
+0 / 1 / 0.3 / 0.1 (low / moderate / high / critical) give 1 / 0.37 / 0.74 / 0.90. Fitted with
+the command above.
 
-Round 4 model (`model/round4_model.json`): the round 3 model with a
+Round 4 model (`model/round4_model.json`, used by the service): the round 3 model with a
 different rate rule. Instead of the mean of the 6-month and 12-month rates, the rule weights
 the package's advisories of each of the last 12 months by e^(-age / 180 days), where a month's
 age is the mean age of its days, and scales the result to 90 days. Recent advisories count more

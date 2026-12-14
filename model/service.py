@@ -12,7 +12,7 @@ advisory history), the model's rate rule on the GHSA history columns alone is us
 fails too (download, unreadable records), "no new advisories" is uploaded (counts 0, or
 probabilities of no advisory 1): a fair default, and better than no upload.
 
-Environment: PCOM_MODEL = path of the model file (default: model/round5_model.json),
+Environment: PCOM_MODEL = path of the model file (default: model/round4_model.json),
 PCOM_ROUNDS_DIR = where the test records of each round are kept (default: rounds/ next to
 model/). See model/predict.py.
 """
@@ -41,7 +41,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
 ALL_SEVERITIES = SEVERITIES + ["unknown"]
 TARGETS = [f"target_ghsa_{sev}_count_90d" for sev in ALL_SEVERITIES]
 MODEL_PATH = Path(os.environ.get("PCOM_MODEL")
-                  or Path(__file__).resolve().parent / "round5_model.json")
+                  or Path(__file__).resolve().parent / "round4_model.json")
 MODEL = load_model(MODEL_PATH)
 ROUNDS_DIR = Path(os.environ.get("PCOM_ROUNDS_DIR")
                   or Path(__file__).resolve().parent.parent / "rounds")

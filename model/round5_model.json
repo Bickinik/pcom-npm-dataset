@@ -99,7 +99,7 @@
   },
   "decay_tau": 180.0,
   "output": "prob_no_advisory",
-  "selection_kappa": 3.0,
+  "selection_kappa": 1.0,
   "trained_on": [
     "2026-04-01"
   ],

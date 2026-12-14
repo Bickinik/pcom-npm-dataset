@@ -14,7 +14,7 @@ except ImportError:  # the service needs requirements-service.txt
 from model.features import SEVERITIES
 from model.models import load_model
 
-COUNT_MODEL = Path(__file__).resolve().parent.parent / "model" / "round4_model.json"
+PROB_MODEL = Path(__file__).resolve().parent.parent / "model" / "round5_model.json"
 
 
 def records_csv(packages=("a",), versions=("1.0.0", "1.1.0"), purl=True, recent="0") -> str:
@@ -84,34 +84,34 @@ class ServiceTests(unittest.TestCase):
 
     def test_round(self):
         data = ("﻿" + records_csv()).encode("utf-8")  # with a byte order mark
-        self.assertEqual(service.MODEL.get("output"), "prob_no_advisory")
-        self.check_probabilities(
+        self.assertNotIn("output", service.MODEL)  # expected counts
+        self.check_counts(
             self.check_shape(self.run_round(lambda url, timeout: FakeResponse(data))))
         self.assertEqual([p.read_bytes() for p in self.rounds.iterdir()], [data])
 
-    def check_probabilities(self, values):
-        """The default model hands in probabilities of no advisory; unknown is always 1."""
-        self.assertTrue(all(0 <= v <= 1 for v in values))
-        self.assertLess(min(values[:4]), 1)  # the records have advisories in their history
-        self.assertEqual(values[4], 1)
+    def check_counts(self, values):
+        """The default model hands in expected counts; unknown is always 0."""
+        self.assertGreater(sum(values[:4]), 0)  # the records have advisories in their history
+        self.assertEqual(values[4], 0)
 
-    def test_round_with_a_count_model(self):
+    def test_round_with_a_probability_model(self):
         data = records_csv().encode("utf-8")
-        with mock.patch.object(service, "MODEL", load_model(COUNT_MODEL)):
+        with mock.patch.object(service, "MODEL", load_model(PROB_MODEL)):
             values = self.check_shape(self.run_round(lambda url, timeout: FakeResponse(data)))
-            self.assertGreater(sum(values[:4]), 0)
-            self.assertEqual(values[4], 0)  # unknown
-            self.assertEqual(self.check_shape(self.run_round(self.broken)), [0, 0, 0, 0, 0])
+            self.assertTrue(all(0 <= v <= 1 for v in values))
+            self.assertLess(min(values[:4]), 1)
+            self.assertEqual(values[4], 1)  # unknown
+            self.assertEqual(self.check_shape(self.run_round(self.broken)), [1, 1, 1, 1, 1])
 
     def test_round_works_if_records_cannot_be_saved(self):
         self.rounds.write_text("a file, not a directory")
         data = records_csv().encode("utf-8")
-        self.check_probabilities(
+        self.check_counts(
             self.check_shape(self.run_round(lambda url, timeout: FakeResponse(data))))
 
     def test_round_without_purl_column(self):
         data = records_csv(purl=False).encode("utf-8")
-        self.check_probabilities(
+        self.check_counts(
             self.check_shape(self.run_round(lambda url, timeout: FakeResponse(data))))
 
     def test_several_packages_still_give_one_record(self):
@@ -126,7 +126,7 @@ class ServiceTests(unittest.TestCase):
         text = records_csv(recent="1").replace("2026-01-01T00:00:00.000Z", "not a timestamp")
         values = self.check_shape(self.run_round(
             lambda url, timeout: FakeResponse(text.encode("utf-8"))))
-        self.check_probabilities(values)  # not all 1: the advisory history is still used
+        self.check_counts(values)  # not all 0: the advisory history is still used
         empty = records_csv().replace(",1,,", ",,,")  # dependency count, downloads M0 empty
         self.assertNotEqual(empty, records_csv())
         clean = self.check_shape(self.run_round(
@@ -141,7 +141,7 @@ class ServiceTests(unittest.TestCase):
     def test_failures_upload_no_advisories(self):
         for get in (self.broken, lambda url, timeout: FakeResponse(b""),
                     lambda url, timeout: FakeResponse(b"not,a,records,file\n1,2,3,4\n")):
-            self.assertEqual(self.check_shape(self.run_round(get)), [1, 1, 1, 1, 1])
+            self.assertEqual(self.check_shape(self.run_round(get)), [0, 0, 0, 0, 0])
 
 
 if __name__ == "__main__":
